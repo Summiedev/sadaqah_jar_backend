@@ -190,6 +190,10 @@ async def upload_book_file(
         key=key,
         data=io.BytesIO(content),
         content_type=content_type,
+        # Keep the storage guard aligned with the validation guard above.
+        # Otherwise 26-100 MB PDFs pass validation then fail later with an
+        # unrelated storage-size error.
+        max_size_bytes=100 * 1024 * 1024,
     )
 
     # Remove old file if it exists

@@ -703,3 +703,23 @@ class TestAwareReminderRules:
         ids = [schedule.template_id for schedule in schedules]
         assert canonical.id in ids
         assert expanded.id not in ids
+
+
+def test_prayer_lookup_failure_retries_user_schedule(user):
+    """A transient provider outage must requeue the same user's schedule."""
+    from app.tasks.scheduled_tasks import schedule_user_aware_reminders
+
+    with patch(
+        "app.tasks.scheduled_tasks._schedule_reminders_for_user",
+        return_value=False,
+    ), patch(
+        "app.tasks.scheduled_tasks.schedule_user_aware_reminders.apply_async"
+    ) as enqueue:
+        schedule_user_aware_reminders(user.id)
+
+    enqueue.assert_called_once_with(
+        args=[user.id],
+        kwargs={"lookup_retry": 1},
+        countdown=5 * 60,
+        queue="reminders",
+    )

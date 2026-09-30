@@ -87,13 +87,20 @@ def schedule_daily_prayer_reminders():
             .yield_per(250)
         )
         for user in users:
-            _schedule_reminders_for_user(db, user)
+            if not _schedule_reminders_for_user(db, user):
+                # Retry an individual failed prayer-time lookup rather than
+                # forcing the whole daily batch to run again.
+                schedule_user_aware_reminders.apply_async(
+                    args=[user.id],
+                    countdown=5 * 60,
+                    queue="reminders",
+                )
     finally:
         db.close()
 
 
 @celery_app.task
-def schedule_user_aware_reminders(user_id: int):
+def schedule_user_aware_reminders(user_id: int, lookup_retry: int = 0):
     """Refresh one user's current-day schedule after preference changes.
 
     Beat rebuilds every user at 00:05 UTC. This task closes the gap for a
@@ -109,14 +116,34 @@ def schedule_user_aware_reminders(user_id: int):
             .first()
         )
         if user is not None:
-            _schedule_reminders_for_user(db, user, future_only=True)
+            scheduled_with_prayer_times = _schedule_reminders_for_user(
+                db, user, future_only=True
+            )
+            # A temporary prayer-provider outage must not turn into a whole
+            # day without Salah/Nawafil reminders. Retry the same durable
+            # schedule a few times; existing schedule rows make this safe.
+            if not scheduled_with_prayer_times and lookup_retry < 3:
+                delay_seconds = 5 * 60 * (lookup_retry + 1)
+                logger.warning(
+                    "Retrying prayer reminder lookup for user %s in %s seconds "
+                    "(attempt %s/3)",
+                    user_id,
+                    delay_seconds,
+                    lookup_retry + 1,
+                )
+                schedule_user_aware_reminders.apply_async(
+                    args=[user_id],
+                    kwargs={"lookup_retry": lookup_retry + 1},
+                    countdown=delay_seconds,
+                    queue="reminders",
+                )
     finally:
         db.close()
 
 
 def _schedule_reminders_for_user(
     db, user: User, *, future_only: bool = False
-) -> None:
+) -> bool:
     timezone_name = user.preferences.timezone if user.preferences else None
     timezone_name = _valid_timezone_name(timezone_name)
     try:
@@ -143,7 +170,7 @@ def _schedule_reminders_for_user(
                 timezone_name=timezone_name,
                 future_only=future_only,
             )
-            return
+            return True
         times = get_prayer_times(
             user.latitude, user.longitude, local_date, timezone_name
         )
@@ -208,6 +235,7 @@ def _schedule_reminders_for_user(
             schedule.celery_task_id = result.id
         if filtered:
             db.commit()
+        return True
     except (PrayerTimeLookupError, ValueError, KeyError, TypeError) as exc:
         db.rollback()
         try:
@@ -227,12 +255,11 @@ def _schedule_reminders_for_user(
             user.id,
             exc,
         )
+        return False
     except Exception:
         db.rollback()
-        logger.exception(
-            "Unexpected error while scheduling aware reminders for user %s",
-            user.id,
-        )
+        logger.exception("Unexpected reminder scheduling failure for user %s", user.id)
+        return False
 
 
 def _cancel_prayer_relative_schedules(*, db, user_id: int, local_date) -> None:

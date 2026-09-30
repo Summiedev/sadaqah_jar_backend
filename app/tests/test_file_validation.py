@@ -12,6 +12,7 @@ from app.services.file_validation import (
 
 def test_detects_file_magic_bytes():
     assert detect_mime(b"%PDF-1.7\n") == PDF_MIME
+    assert detect_mime(b"\x00\x01generated\n%PDF-1.7\n") == PDF_MIME
     assert detect_mime(b"\x89PNG\r\n\x1a\nrest") == PNG_MIME
     assert detect_mime(b"\xff\xd8\xff\xe0rest") == JPEG_MIME
 

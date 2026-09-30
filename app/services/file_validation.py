@@ -8,7 +8,10 @@ PNG_MIME = "image/png"
 
 
 def detect_mime(content: bytes) -> str | None:
-    if content.startswith(b"%PDF-"):
+    # The PDF header is allowed to occur anywhere in the first 1,024 bytes.
+    # Some legitimate producers prepend a binary/comment preamble, so requiring
+    # byte zero rejected readable PDFs before they reached object storage.
+    if b"%PDF-" in content[:1024]:
         return PDF_MIME
     if content.startswith(b"\x89PNG\r\n\x1a\n"):
         return PNG_MIME
