@@ -74,6 +74,19 @@ def get_random_entry(
     return random.choice(entries)
 
 
+def get_entry_at(source: str, index: int) -> ReminderEntry | None:
+    """Return the entry at a rotating position for a content source.
+
+    Callers that want "different every time" should advance ``index`` (for
+    example by counting prior deliveries) instead of sampling randomly: a
+    random pick repeats noticeably often, which makes a reminder feel broken.
+    """
+    entries = get_entries_for_source(source)
+    if not entries:
+        return None
+    return entries[index % len(entries)]
+
+
 def get_entry_count(source: str) -> int:
     """Return the number of entries available for a content source."""
     return len(get_entries_for_source(source))

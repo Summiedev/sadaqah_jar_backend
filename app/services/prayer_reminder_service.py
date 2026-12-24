@@ -115,7 +115,9 @@ def schedule_prayer_relative_templates(
             "nawafil_after_dhuhr",
             "nawafil_after_maghrib",
             "nawafil_after_isha",
-        } and not bool((reminder_preferences or {}).get("nawafil_after_salah", False)):
+        } and not bool(
+            (reminder_preferences or {}).get("nawafil_after_salah", True)
+        ):
             cancel_existing()
             continue
         group = _TEMPLATE_GROUPS.get(template.key)

@@ -365,7 +365,7 @@ def _filter_schedules_for_user(
     }
     daily_limit = {"low": 8, "medium": 10, "high": 12}.get(frequency, 10)
     nawafil_after_salah_enabled = _explicit_reminder_enabled(
-        user, "nawafil_after_salah", default=False
+        user, "nawafil_after_salah", default=True
     )
     if nawafil_after_salah_enabled:
         # The opt-in explicitly requests all three prayer-relative reminders;
@@ -595,7 +595,7 @@ def _should_skip_for_user(db, user: User, template: NotificationTemplate, *, loc
         "nawafil_after_maghrib",
         "nawafil_after_isha",
     } and not _explicit_reminder_enabled(
-        user, "nawafil_after_salah", default=False
+        user, "nawafil_after_salah", default=True
     ):
         return True
     prayer_name = _SALAH_TEMPLATE_NAMES.get(template.key)
@@ -871,77 +871,9 @@ def deliver_scheduled_notification(self, schedule_id: int):
     """
     db = SessionLocal()
     try:
-        schedule = db.get(ScheduledNotification, schedule_id)
-        if schedule is None or schedule.status != "scheduled":
+        delivered = _deliver_schedule(db, schedule_id)
+        if delivered is None:
             return
-        template = db.get(NotificationTemplate, schedule.template_id)
-        if template is None or not template.enabled:
-            schedule.status = "cancelled"
-            db.commit()
-            return
-        user = db.get(User, schedule.user_id)
-        if user is None:
-            schedule.status = "cancelled"
-            db.commit()
-            return
-        try:
-            schedule_date = date.fromisoformat(schedule.local_date)
-        except (TypeError, ValueError):
-            schedule.status = "cancelled"
-            db.commit()
-            return
-        # Re-check preferences and completion at delivery time. A reminder
-        # queued before a user changed settings must never bypass that choice.
-        category = _reminder_category(template)
-        if not is_category_enabled(db, schedule.user_id, category) or _should_skip_for_user(
-            db, user, template, local_date=schedule_date
-        ):
-            schedule.status = "cancelled"
-            db.commit()
-            return
-        title, message = resolve_reminder_content(db, schedule, template)
-        idempotency_key = f"scheduled:{schedule.id}"
-        notification = create_notification(
-            db,
-            schedule.user_id,
-            title=title,
-            message=message,
-            category=category,
-            idempotency_key=idempotency_key,
-        )
-        notification_type = _map_category_to_notification_type(category)
-        template_config = {}
-        try:
-            template_config = json.loads(template.strategy_config or "{}")
-        except (TypeError, json.JSONDecodeError):
-            template_config = {}
-        deep_link = template_config.get("deep_link")
-        delivered = send_push_notification(
-            db,
-            user_id=schedule.user_id,
-            title=title,
-            body=message,
-            notification_type=notification_type,
-            data={
-                "category": category,
-                "template_key": template.key,
-                "deep_link": deep_link or f"/notifications/{notification.id}",
-                "notification_id": str(notification.id),
-            },
-        )
-        if delivered:
-            schedule.status = "delivered"
-            schedule.delivered_at = datetime.now(timezone.utc).replace(tzinfo=None)
-        else:
-            # Keep the in-app notification, but make the failed push visible to
-            # operators instead of falsely reporting successful delivery.
-            schedule.status = "failed"
-            logger.warning(
-                "Reminder %s created in-app but reached no FCM device for user %s",
-                schedule.id,
-                schedule.user_id,
-            )
-        db.commit()
     except Exception as exc:
         db.rollback()
         try:
@@ -956,6 +888,210 @@ def deliver_scheduled_notification(self, schedule_id: int):
             finally:
                 db2.close()
             raise
+    finally:
+        db.close()
+
+
+def _deliver_schedule(db, schedule_id: int) -> bool | None:
+    """Send one schedule row if it is still pending.
+
+    Returns True when delivered, False when attempted but no device received
+    it, and None when there was nothing to do (missing/cancelled/already sent).
+    """
+    schedule = db.get(ScheduledNotification, schedule_id)
+    if schedule is None or schedule.status not in {"scheduled", "queued"}:
+        return None
+    template = db.get(NotificationTemplate, schedule.template_id)
+    if template is None or not template.enabled:
+        schedule.status = "cancelled"
+        db.commit()
+        return None
+    user = db.get(User, schedule.user_id)
+    if user is None:
+        schedule.status = "cancelled"
+        db.commit()
+        return None
+    try:
+        schedule_date = date.fromisoformat(schedule.local_date)
+    except (TypeError, ValueError):
+        schedule.status = "cancelled"
+        db.commit()
+        return None
+    # Re-check preferences and completion at delivery time. A reminder
+    # queued before a user changed settings must never bypass that choice.
+    category = _reminder_category(template)
+    if not is_category_enabled(db, schedule.user_id, category) or _should_skip_for_user(
+        db, user, template, local_date=schedule_date
+    ):
+        schedule.status = "cancelled"
+        db.commit()
+        return None
+    title, message = resolve_reminder_content(db, schedule, template)
+    idempotency_key = f"scheduled:{schedule.id}"
+    notification = create_notification(
+        db,
+        schedule.user_id,
+        title=title,
+        message=message,
+        category=category,
+        idempotency_key=idempotency_key,
+    )
+    notification_type = _map_category_to_notification_type(category)
+    template_config = {}
+    try:
+        template_config = json.loads(template.strategy_config or "{}")
+    except (TypeError, json.JSONDecodeError):
+        template_config = {}
+    deep_link = template_config.get("deep_link")
+    delivered = send_push_notification(
+        db,
+        user_id=schedule.user_id,
+        title=title,
+        body=message,
+        notification_type=notification_type,
+        data={
+            "category": category,
+            "template_key": template.key,
+            "deep_link": deep_link or f"/notifications/{notification.id}",
+            "notification_id": str(notification.id),
+        },
+    )
+    if delivered:
+        schedule.status = "delivered"
+        schedule.delivered_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    else:
+        # Keep the in-app notification, but make the failed push visible to
+        # operators instead of falsely reporting successful delivery.
+        schedule.status = "failed"
+        logger.warning(
+            "Reminder %s created in-app but reached no FCM device for user %s",
+            schedule.id,
+            schedule.user_id,
+        )
+    db.commit()
+    return bool(delivered)
+
+
+@celery_app.task
+def deliver_due_scheduled_notifications(batch_size: int = 200) -> dict[str, int]:
+    """Deliver every reminder whose time has passed but which never went out.
+
+    Celery's ``apply_async(eta=...)`` keeps pending work inside the worker
+    process, so a container restart, deploy or OOM silently drops reminders
+    that were queued hours earlier. This sweeper makes the durable
+    ``scheduled_notifications`` table the source of truth instead: run it every
+    minute and any reminder that is due (or was missed while the worker was
+    down) is delivered on the next tick.
+    """
+    db = SessionLocal()
+    delivered = 0
+    failed = 0
+    cancelled = 0
+    try:
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        # A small grace keeps a reminder that is due this exact minute from
+        # racing its own ETA task.
+        due = (
+            db.query(ScheduledNotification.id)
+            .filter(
+                ScheduledNotification.status.in_({"scheduled", "queued"}),
+                ScheduledNotification.scheduled_for <= now,
+            )
+            .order_by(ScheduledNotification.scheduled_for.asc())
+            .limit(batch_size)
+            .all()
+        )
+        for (schedule_id,) in due:
+            try:
+                outcome = _deliver_schedule(db, schedule_id)
+            except Exception:
+                db.rollback()
+                logger.exception("Due reminder %s failed to deliver", schedule_id)
+                failed += 1
+                continue
+            if outcome is True:
+                delivered += 1
+            elif outcome is False:
+                failed += 1
+            else:
+                cancelled += 1
+        if delivered or failed or cancelled:
+            logger.info(
+                "Due reminder sweep: delivered=%s failed=%s skipped=%s",
+                delivered,
+                failed,
+                cancelled,
+            )
+        return {"delivered": delivered, "failed": failed, "skipped": cancelled}
+    finally:
+        db.close()
+
+
+@celery_app.task
+def reconcile_missing_prayer_reminders(batch_size: int = 500) -> dict[str, int]:
+    """Re-create today's Salah/Nawafil reminders when they are absent.
+
+    The daily rebuild runs at 00:05 UTC. If the prayer-time provider was down
+    at that moment, or the user granted location later, that user ends the day
+    with no prayer reminders at all — which is how a day can pass with only the
+    charity/reflection prompts arriving. This hourly pass notices the gap and
+    rebuilds the remaining part of the day.
+    """
+    db = SessionLocal()
+    repaired = 0
+    checked = 0
+    try:
+        users = (
+            db.query(User)
+            .filter(
+                User.deleted_at.is_(None),
+                User.latitude.is_not(None),
+                User.longitude.is_not(None),
+            )
+            .yield_per(200)
+        )
+        for user in users:
+            if checked >= batch_size:
+                break
+            checked += 1
+            timezone_name = _valid_timezone_name(
+                user.preferences.timezone if user.preferences else None
+            )
+            local_date = datetime.now(ZoneInfo(timezone_name)).date()
+            has_prayer_today = (
+                db.query(ScheduledNotification.id)
+                .join(
+                    NotificationTemplate,
+                    NotificationTemplate.id == ScheduledNotification.template_id,
+                )
+                .filter(
+                    ScheduledNotification.user_id == user.id,
+                    ScheduledNotification.local_date == local_date.isoformat(),
+                    NotificationTemplate.category.in_(
+                        {"prayer_fardh", "prayer_nafl"}
+                    ),
+                    ScheduledNotification.status.in_(_PENDING_SCHEDULE_STATUSES),
+                )
+                .first()
+                is not None
+            )
+            if has_prayer_today:
+                continue
+            try:
+                if _schedule_reminders_for_user(db, user, future_only=True):
+                    repaired += 1
+            except Exception:
+                db.rollback()
+                logger.exception(
+                    "Could not reconcile reminders for user %s", user.id
+                )
+        if repaired:
+            logger.info(
+                "Reconciled missing prayer reminders for %s of %s users",
+                repaired,
+                checked,
+            )
+        return {"checked": checked, "repaired": repaired}
     finally:
         db.close()
 

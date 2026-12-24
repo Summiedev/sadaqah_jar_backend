@@ -344,6 +344,11 @@ const CRON_JOBS: Record<string, string> = {
   "0 0 * * 1": "aggregate-weekly-stats",
   "*/5 * * * *": "monitor-celery-queues",
   "17 3 * * *": "backup-database",
+  // Self-healing passes: the minute sweep delivers reminders whose ETA task
+  // was lost when a container restarted, and the hourly reconcile rebuilds a
+  // day whose Salah/Nawafil schedules never got created (provider outage,
+  // location granted late, etc.).
+  "7 * * * *": "reconcile-reminders",
 };
 
 async function ensureContainers(env: Env): Promise<void> {
@@ -405,7 +410,17 @@ export default {
 
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     if (controller.cron === "* * * * *") {
-      ctx.waitUntil(ensureContainers(env).catch((error) => console.error("Container keepalive failed:", error)));
+      // Keep the containers warm AND flush anything that came due. The sweep
+      // is what guarantees a reminder is sent even if the worker process was
+      // restarted after the reminder was queued with a Celery ETA.
+      ctx.waitUntil(
+        ensureContainers(env).catch((error) => console.error("Container keepalive failed:", error)),
+      );
+      ctx.waitUntil(
+        dispatchCronJob(env, "deliver-due-reminders").catch((error) =>
+          console.error("Due reminder sweep failed:", error),
+        ),
+      );
       return;
     }
 

@@ -52,6 +52,14 @@ def run_cron_job(
         from app.tasks.maintenance_tasks import backup_database
 
         backup_database.delay()
+    elif job == "deliver-due-reminders":
+        from app.tasks.scheduled_tasks import deliver_due_scheduled_notifications
+
+        deliver_due_scheduled_notifications.delay()
+    elif job == "reconcile-reminders":
+        from app.tasks.scheduled_tasks import reconcile_missing_prayer_reminders
+
+        reconcile_missing_prayer_reminders.delay()
     else:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unknown cron job")
 

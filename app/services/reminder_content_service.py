@@ -10,6 +10,7 @@ from app.models.adhkar import Adhkar, TimeOfDay
 from app.notifications.models import NotificationTemplate, ScheduledNotification
 from app.services.personalization_service import generate_personalized_acts
 from app.services.reminder_library import (
+    get_entry_at,
     get_random_entry,
 )
 
@@ -167,8 +168,29 @@ def resolve_reminder_content(
         if isinstance(messages, list) and messages:
             values = {"message": str(messages[schedule.id % len(messages)])}
     else:
-        # Use the expanded reminder library for random content selection.
-        entry = get_random_entry(source)
+        # Rotate through the library instead of sampling at random. A random
+        # pick repeats noticeably often, and for a once-a-day nudge that reads
+        # as "the app sent me the same thing again" rather than variety.
+        # Rotation is keyed on how many prompts this user already received, so
+        # consecutive sends never repeat until the whole pool has been used.
+        entry = None
+        if template.category == "charity" or template.key.startswith(
+            "random_sadaqah"
+        ):
+            delivered_so_far = (
+                db.query(func.count(ScheduledNotification.id))
+                .filter(
+                    ScheduledNotification.user_id == schedule.user_id,
+                    ScheduledNotification.template_id == template.id,
+                    ScheduledNotification.status == "delivered",
+                )
+                .scalar()
+                or 0
+            )
+            # Offset by the user id so two people do not march in lockstep.
+            entry = get_entry_at(source, delivered_so_far + schedule.user_id)
+        if entry is None:
+            entry = get_random_entry(source)
         if entry is not None:
             values = {
                 "title": entry.title,

@@ -134,6 +134,16 @@ def send_push_notification(
             user_id,
         )
         return 0
+    # Badge/count so the OS shows "how much is waiting" instead of stacking an
+    # unbounded number of stale pips. Opening the in-app notification list
+    # clears it again (see the client's cancelAll on open).
+    unread_count = 0
+    try:
+        from app.services.notification_service import get_unread_count
+
+        unread_count = get_unread_count(db, user_id)
+    except Exception:  # pragma: no cover - badge is cosmetic
+        unread_count = 0
     delivered = 0
     for device in devices:
         try:
@@ -150,7 +160,16 @@ def send_push_notification(
                             # with the same warm brand accent used by Mizan.
                             color="#A96F43",
                             sound="default",
+                            notification_count=unread_count,
                         ),
+                    ),
+                    apns=messaging.APNSConfig(
+                        payload=messaging.APNSPayload(
+                            aps=messaging.Aps(
+                                badge=unread_count,
+                                sound="default",
+                            )
+                        )
                     ),
                     data=merged_data,
                 )

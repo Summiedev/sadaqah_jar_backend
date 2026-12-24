@@ -10,6 +10,7 @@ from app.services.reminder_library.registry import (
     SOURCE_TO_CATEGORY,
     TOTAL_ENTRIES,
     get_entries_for_source,
+    get_entry_at,
     get_entry_count,
     get_random_entry,
 )
@@ -20,6 +21,7 @@ __all__ = [
     "SOURCE_TO_CATEGORY",
     "TOTAL_ENTRIES",
     "get_entries_for_source",
+    "get_entry_at",
     "get_entry_count",
     "get_random_entry",
 ]

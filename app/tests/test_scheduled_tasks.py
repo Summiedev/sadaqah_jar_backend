@@ -277,12 +277,40 @@ class TestAwareReminderRules:
         )
         db.commit()
 
-        disabled = schedule_prayer_relative_templates(
+        # Default is ON: a user who never touched the toggle still receives the
+        # three gentle post-salah prompts (this is what "nawafil reminders never
+        # arrive" turned out to be — an opt-in default nobody opted into).
+        default_on = schedule_prayer_relative_templates(
             db,
             user_id=user.id,
             local_date=local_date,
             prayer_times=prayer_times,
             reminder_preferences={},
+        )
+        assert {
+            db.get(NotificationTemplate, row.template_id).key
+            for row in default_on
+            if db.get(NotificationTemplate, row.template_id).key in keys_and_anchors
+        } == set(keys_and_anchors)
+        assert not any(
+            _should_skip_for_user(db, user, template, local_date=local_date)
+            for template in templates.values()
+        )
+
+        # An explicit opt-out is still respected.
+        db.query(ScheduledNotification).filter_by(
+            user_id=user.id, local_date=local_date.isoformat()
+        ).delete(synchronize_session="fetch")
+        user.preferences.reminder_preferences = json.dumps(
+            {"nawafil_after_salah": False}
+        )
+        db.commit()
+        disabled = schedule_prayer_relative_templates(
+            db,
+            user_id=user.id,
+            local_date=local_date,
+            prayer_times=prayer_times,
+            reminder_preferences={"nawafil_after_salah": False},
         )
         assert not any(
             db.get(NotificationTemplate, row.template_id).key in keys_and_anchors
@@ -723,3 +751,102 @@ def test_prayer_lookup_failure_retries_user_schedule(user):
         countdown=5 * 60,
         queue="reminders",
     )
+
+
+class TestDueReminderSweeper:
+    """Regression: reminders whose Celery ETA was lost must still be sent.
+
+    On Cloudflare Containers the Celery worker is restarted by deploys and by
+    the runtime itself. An ``apply_async(eta=...)`` task lives in worker memory,
+    so a restart silently dropped every reminder queued that morning - which is
+    how a day passed with only the charity/reflection prompts arriving.
+    """
+
+    def _schedule(
+        self,
+        db,
+        user,
+        *,
+        key="asr_reminder",
+        category="prayer_fardh",
+        minutes_ago=30,
+        status="scheduled",
+    ):
+        template = (
+            db.query(NotificationTemplate)
+            .filter(NotificationTemplate.key == key)
+            .first()
+        )
+        if template is None:
+            template = NotificationTemplate(
+                key=key,
+                title_template="Time for Asr",
+                message_template="{title}. {message}",
+                category=category,
+                strategy=SchedulingStrategy.PRAYER_RELATIVE.value,
+                strategy_config=json.dumps({"anchor": "asr", "offset_minutes": 0}),
+                enabled=True,
+            )
+            db.add(template)
+            db.flush()
+        row = ScheduledNotification(
+            user_id=user.id,
+            template_id=template.id,
+            local_date=datetime.now(timezone.utc).date().isoformat(),
+            scheduled_for=(
+                datetime.now(timezone.utc).replace(tzinfo=None)
+                - timedelta(minutes=minutes_ago)
+            ),
+            status=status,
+        )
+        db.add(row)
+        db.commit()
+        db.refresh(row)
+        return row
+
+    def test_overdue_reminder_is_delivered(self, db, user):
+        from app.tasks.scheduled_tasks import deliver_due_scheduled_notifications
+
+        row = self._schedule(db, user)
+        with patch(
+            "app.tasks.scheduled_tasks.send_push_notification", return_value=1
+        ):
+            result = deliver_due_scheduled_notifications()
+
+        assert result["delivered"] >= 1
+        db.refresh(row)
+        assert row.status == "delivered"
+        assert row.delivered_at is not None
+        db.query(ScheduledNotification).filter_by(id=row.id).delete()
+        db.query(Notification).filter(
+            Notification.user_id == user.id
+        ).delete(synchronize_session=False)
+        db.commit()
+
+    def test_future_reminder_is_left_alone(self, db, user):
+        from app.tasks.scheduled_tasks import deliver_due_scheduled_notifications
+
+        row = self._schedule(db, user, minutes_ago=-120)
+        with patch(
+            "app.tasks.scheduled_tasks.send_push_notification", return_value=1
+        ) as push:
+            deliver_due_scheduled_notifications()
+
+        push.assert_not_called()
+        db.refresh(row)
+        assert row.status == "scheduled"
+        db.query(ScheduledNotification).filter_by(id=row.id).delete()
+        db.commit()
+
+    def test_already_delivered_row_is_not_resent(self, db, user):
+        from app.tasks.scheduled_tasks import deliver_due_scheduled_notifications
+
+        row = self._schedule(db, user, status="delivered")
+        with patch(
+            "app.tasks.scheduled_tasks.send_push_notification", return_value=1
+        ) as push:
+            deliver_due_scheduled_notifications()
+
+        push.assert_not_called()
+        db.query(ScheduledNotification).filter_by(id=row.id).delete()
+        db.commit()
