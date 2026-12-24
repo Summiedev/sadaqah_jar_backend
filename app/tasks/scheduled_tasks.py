@@ -30,6 +30,11 @@ logger = logging.getLogger(__name__)
 
 _PENDING_SCHEDULE_STATUSES = {"scheduled", "queued"}
 
+# How late a reminder may still be sent. Anything older is marked "expired"
+# instead: a Dhuhr nawafil ping arriving at 9pm is worse than silence, and the
+# same rule stops a backfill storm after an outage or a late container start.
+REMINDER_MAX_LATENESS = timedelta(minutes=45)
+
 
 def _cancel_pending_schedule(schedule: ScheduledNotification) -> None:
     """Cancel pending work without rewriting delivered reminder history."""
@@ -182,7 +187,7 @@ def _schedule_reminders_for_user(
             reminder_preferences=_preference_document(user, "reminder_preferences"),
         )
         random_sadaqah = _schedule_random_sadaqah(
-            db,
+            db=db,
             user_id=user.id,
             local_date=local_date,
             prayer_times=times,
@@ -901,6 +906,19 @@ def _deliver_schedule(db, schedule_id: int) -> bool | None:
     schedule = db.get(ScheduledNotification, schedule_id)
     if schedule is None or schedule.status not in {"scheduled", "queued"}:
         return None
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    if schedule.scheduled_for is not None and (
+        now - schedule.scheduled_for > REMINDER_MAX_LATENESS
+    ):
+        schedule.status = "expired"
+        db.commit()
+        logger.info(
+            "Reminder %s expired: due %s, more than %s late",
+            schedule.id,
+            schedule.scheduled_for,
+            REMINDER_MAX_LATENESS,
+        )
+        return None
     template = db.get(NotificationTemplate, schedule.template_id)
     if template is None or not template.enabled:
         schedule.status = "cancelled"
@@ -1027,6 +1045,34 @@ def deliver_due_scheduled_notifications(batch_size: int = 200) -> dict[str, int]
         db.close()
 
 
+def _discard_past_prayer_rows(db, user_id: int, local_date) -> None:
+    """Drop prayer rows a repair created for times that already passed.
+
+    Repairing at 9pm should add Isha, not resurrect Fajr. The sweeper would
+    expire these anyway; cancelling here keeps the audit trail honest and
+    avoids a burst of "expired" rows every hour.
+    """
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    rows = (
+        db.query(ScheduledNotification)
+        .join(
+            NotificationTemplate,
+            NotificationTemplate.id == ScheduledNotification.template_id,
+        )
+        .filter(
+            ScheduledNotification.user_id == user_id,
+            ScheduledNotification.local_date == local_date.isoformat(),
+            ScheduledNotification.status.in_(_PENDING_SCHEDULE_STATUSES),
+            ScheduledNotification.scheduled_for <= now,
+            NotificationTemplate.category.in_({"prayer_fardh", "prayer_nafl"}),
+        )
+        .all()
+    )
+    for row in rows:
+        row.status = "cancelled"
+    db.commit()
+
+
 @celery_app.task
 def reconcile_missing_prayer_reminders(batch_size: int = 500) -> dict[str, int]:
     """Re-create today's Salah/Nawafil reminders when they are absent.
@@ -1070,7 +1116,9 @@ def reconcile_missing_prayer_reminders(batch_size: int = 500) -> dict[str, int]:
                     NotificationTemplate.category.in_(
                         {"prayer_fardh", "prayer_nafl"}
                     ),
-                    ScheduledNotification.status.in_(_PENDING_SCHEDULE_STATUSES),
+                    # Any status counts: a row (even cancelled/expired) proves
+                    # today's build already ran for this user, so there is
+                    # nothing to repair and we avoid churning rows all day.
                 )
                 .first()
                 is not None
@@ -1080,6 +1128,7 @@ def reconcile_missing_prayer_reminders(batch_size: int = 500) -> dict[str, int]:
             try:
                 if _schedule_reminders_for_user(db, user, future_only=True):
                     repaired += 1
+                    _discard_past_prayer_rows(db, user.id, local_date)
             except Exception:
                 db.rollback()
                 logger.exception(

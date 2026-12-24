@@ -850,3 +850,20 @@ class TestDueReminderSweeper:
         push.assert_not_called()
         db.query(ScheduledNotification).filter_by(id=row.id).delete()
         db.commit()
+
+    def test_stale_reminder_expires_instead_of_arriving_late(self, db, user):
+        from app.tasks.scheduled_tasks import deliver_due_scheduled_notifications
+
+        # Due more than the allowed lateness (45 min) - e.g. a backfill after
+        # an outage. It must be marked expired, never pushed.
+        row = self._schedule(db, user, minutes_ago=180)
+        with patch(
+            "app.tasks.scheduled_tasks.send_push_notification", return_value=1
+        ) as push:
+            deliver_due_scheduled_notifications()
+
+        push.assert_not_called()
+        db.refresh(row)
+        assert row.status == "expired"
+        db.query(ScheduledNotification).filter_by(id=row.id).delete()
+        db.commit()
