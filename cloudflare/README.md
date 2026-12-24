@@ -22,6 +22,27 @@ storage (R2), secrets, scheduling (Cron Triggers) and CI/CD.
 | CORS origins | `https://sad-aqah.app,https://www.sad-aqah.app` (frontend is a Flutter web app served by Vercel behind Cloudflare) |
 | Nightly DB backups | **Verified** — `backup_database` via worker (`pg_dump` 18.7 → `backups/postgres/mizan-<UTC>.dump` in R2, 30-day retention); two 540 KB archives present in R2 |
 | Droplet / legacy data | Old droplet `178.62.88.34` was unreachable on SSH/HTTP/HTTPS; user approved starting with an empty database. Old MinIO files were not migrated |
+| Live endpoint sweep (2026-12-24) | **Passed** — 228/228 OpenAPI operations reachable, all admin routes 200 with an admin token, auth flows, upload → presigned download → R2 CORS, WebSocket connect. Three bugs found and fixed: journey history `UNION ALL` types, shadowed literal routes (`/family/invitations`, `/books/bookmarks`), and presigned URLs pointing at the non-browser S3 API host. See *Verification* below |
+| Fresh database state | Only the owner account `maya <sumayah4ever@gmail.com>` and the 10 `notification_templates` rows; all test users, families, books and their R2 objects removed |
+
+### Verification notes
+
+- **Presigned URLs** now use the public bucket host
+  `mizan-books.<account>.r2.cloudflarestorage.com` with
+  `response-content-disposition=inline`. It is public over HTTPS and honours the
+  bucket CORS policy (verified: header only for `sad-aqah.app`, absent for other
+  origins). Do **not** enable the `r2.dev` URL: while enabled, R2 serves
+  `<r2.dev>/<key>` **unsigned and publicly**, which would expose the Postgres
+  dumps in `backups/postgres/`. Only set `S3_PUBLIC_ENDPOINT_URL` for a custom
+  domain.
+- **DB latency**: PlanetScale is remote, so a new connection costs 1.2–4.5 s
+  (TCP + TLS + pg handshake) versus ~150 ms for a pooled one. The API warms
+  `DB_POOL_WARMUP_CONNECTIONS` (5) connections at startup and reuses LIFO. The
+  per-minute keep-alive cron keeps containers up; each container start still
+  pays one warm-up.
+- **WebSockets**: `wss://api.sad-aqah.app/api/v1/websock/ws/jar/<id>?token=…`
+  connects (verified with a fresh token; invalid tokens get 403). `family-jar`
+  requires a live family id.
 
 Cloudflare has no managed PostgreSQL or Redis. The Cloudflare-billed choices are
 **PlanetScale Postgres** (Cloudflare dashboard → Storage & databases → Postgres &
