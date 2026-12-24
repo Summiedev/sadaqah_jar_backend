@@ -1,22 +1,48 @@
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
 from celery import Celery
 from celery.schedules import crontab
 
 from app.core.config import settings
 
+
+def _celery_redis_url(url: str) -> str:
+    """Return a Redis URL that Celery/kombu accepts.
+
+    Celery (unlike redis-py) refuses ``rediss://`` URLs that omit
+    ``ssl_cert_reqs``. Hosted Redis providers such as Upstash hand out
+    ``rediss://...`` with no query string, so add the strict option here.
+    """
+    parts = urlsplit(url)
+    if parts.scheme != "rediss":
+        return url
+    query = parse_qsl(parts.query, keep_blank_values=True)
+    if any(key == "ssl_cert_reqs" for key, _ in query):
+        return url
+    query.append(("ssl_cert_reqs", "CERT_REQUIRED"))
+    return urlunsplit(parts._replace(query=urlencode(query)))
+
+
+_REDIS_URL = _celery_redis_url(settings.REDIS_URL)
+
 celery_app = Celery(
     "sadaqah_worker",
-    broker=settings.REDIS_URL,
-    backend=settings.REDIS_URL,
+    broker=_REDIS_URL,
+    backend=_REDIS_URL,
     include=[
         "app.tasks.scheduled_tasks",
         "app.tasks.notification_tasks",
         "app.tasks.monitoring_tasks",
+        "app.tasks.maintenance_tasks",
     ],
 )
 
 
 celery_app.conf.timezone = "UTC"
 celery_app.conf.enable_utc = True
+# The worker consumes a queue literally named "default" (not Celery's
+# historical "celery" default), so every unrouted .delay() must land there.
+celery_app.conf.task_default_queue = "default"
 
 # Worker reliability: retry with exponential backoff, acknowledge on success
 celery_app.conf.task_acks_late = True
@@ -57,6 +83,11 @@ celery_app.conf.beat_schedule = {
         "schedule": crontab(minute="*/5"),
         "options": {"queue": "analytics"},
     },
+    "backup-database": {
+        "task": "app.tasks.maintenance_tasks.backup_database",
+        "schedule": crontab(hour=3, minute=17),
+        "options": {"queue": "default"},
+    },
 }
 
 celery_app.conf.task_routes = {
@@ -72,6 +103,7 @@ celery_app.conf.task_routes = {
     "app.tasks.scheduled_tasks.generate_daily_acts": {"queue": "analytics"},
     "app.tasks.scheduled_tasks.aggregate_weekly_stats": {"queue": "analytics"},
     "app.tasks.monitoring_tasks.monitor_celery_queues": {"queue": "analytics"},
+    "app.tasks.maintenance_tasks.backup_database": {"queue": "default"},
 }
 
 # ``include`` above guarantees both task modules are imported by every
@@ -95,6 +127,7 @@ celery_app.autodiscover_tasks(["app.tasks"])
 from app.tasks import notification_tasks as _notification_tasks  # noqa: E402,F401
 from app.tasks import scheduled_tasks as _scheduled_tasks  # noqa: E402,F401
 from app.tasks import monitoring_tasks as _monitoring_tasks  # noqa: E402,F401
+from app.tasks import maintenance_tasks as _maintenance_tasks  # noqa: E402,F401
 
 # Register signal handlers when the API process constructs the Celery app too;
 # task failures from the worker and publication/runtime failures are then

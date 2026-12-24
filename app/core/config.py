@@ -26,6 +26,10 @@ class Settings(BaseSettings):
 
     JWT_SECRET: str
 
+    # Shared secret used by Cloudflare Worker Cron Triggers when they call the
+    # internal `/internal/cron/*` endpoints. Leaving it blank disables them.
+    INTERNAL_CRON_SECRET: str = ""
+
     ACCESS_TOKEN_EXPIRE_MINUTES: int
     CORS_ORIGINS: Annotated[list[str], NoDecode] = []
 
@@ -61,8 +65,13 @@ class Settings(BaseSettings):
     PRAYER_API_TIMEOUT_SECONDS: float = 10.0
 
     # Absolute path to a Firebase service-account JSON file. Keep this secret
-    # out of source control; leaving it blank makes push delivery a no-op.
+    # out of source control; leaving both FCM settings blank makes push
+    # delivery a no-op.
     FCM_SERVICE_ACCOUNT_PATH: str = ""
+    # Firebase service-account JSON content. Preferred for Cloudflare
+    # Containers where credentials are injected as Worker secrets instead of
+    # bind-mounted files. Takes precedence over FCM_SERVICE_ACCOUNT_PATH.
+    FCM_SERVICE_ACCOUNT_JSON: str = ""
 
     # Quran Foundation Content API. These are intentionally optional so local
     # development can run before the dataset import is configured.

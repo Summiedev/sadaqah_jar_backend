@@ -176,6 +176,12 @@ jeff.py
 .vscode
 public/
 
+# Cloudflare Workers / Wrangler
+node_modules/
+.wrangler/
+.dev.vars
+worker-configuration.d.ts
+
 # Local agent / contributor changelog notes (not tracked)
 new_changes_*.md
 

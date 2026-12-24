@@ -1,8 +1,10 @@
 name: CD
 
 on:
-  push:
-    branches: [main]
+  # Disabled after the Cloudflare cutover: the old droplet is unreachable and
+  # production now runs on Cloudflare Containers (see deploy-cloudflare.yaml).
+  # Kept for manual rollback only.
+  workflow_dispatch:
 
 jobs:
   test:

@@ -1,0 +1,86 @@
+name: Deploy Cloudflare
+
+on:
+  workflow_dispatch:
+  # Uncomment after the Cloudflare cutover and disable/remove cd.yaml:
+  # push:
+  #   branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      APP_NAME: "Sadaqah Jar API"
+      ENV: test
+      DATABASE_URL: postgresql://test:test@localhost:5432/test
+      REDIS_URL: redis://localhost:6379/0
+      JWT_SECRET: test_secret_key_for_ci_only_32_characters_minimum
+      ACCESS_TOKEN_EXPIRE_MINUTES: "15"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v3
+      - run: uv sync --frozen
+      - run: uv run ruff check .
+      - run: uv run pytest
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v3
+
+      - name: Install Python dependencies
+        run: uv sync --frozen --no-dev
+
+      - name: Apply database migrations
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          APP_NAME: "Mizan API"
+          ENV: production
+          REDIS_URL: redis://localhost:6379/0
+          JWT_SECRET: migration_only_placeholder_secret_at_least_32_chars
+          ACCESS_TOKEN_EXPIRE_MINUTES: "15"
+        run: uv run alembic upgrade head
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install Worker dependencies
+        run: npm ci
+
+      - name: Deploy Worker and containers
+        run: npx wrangler deploy
+
+      - name: Smoke test Worker
+        env:
+          WORKER_URL: https://mizan-api.devspark015.workers.dev
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 30); do
+            if curl -fsS "$WORKER_URL/health"; then
+              echo
+              echo "Worker is healthy"
+              exit 0
+            fi
+            echo "Attempt $attempt: Worker/container not ready yet; retrying..."
+            sleep 10
+          done
+          echo "Worker did not become healthy" >&2
+          exit 1

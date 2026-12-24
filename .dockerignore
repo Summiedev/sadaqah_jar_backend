@@ -4,6 +4,9 @@ venv/
 env/
 ENV/
 *venv/
+node_modules/
+.wrangler/
+.dev.vars
 __pycache__/
 *.py[cod]
 *.pyd
@@ -44,6 +47,14 @@ node_modules/
 firebase-service-account*.json
 service-account*.json
 secrets/
+
+# Cloudflare Worker gateway/tooling (runs at the edge, not inside the container)
+cloudflare/
+scripts/
+wrangler.jsonc
+package.json
+package-lock.json
+tsconfig.json
 
 # Local contributor notes
 new_changes_*.md

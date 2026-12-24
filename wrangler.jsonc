@@ -1,0 +1,66 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "mizan-api",
+  "main": "cloudflare/src/index.ts",
+  "compatibility_date": "2026-12-22",
+  "workers_dev": true,
+  "preview_urls": false,
+  "routes": [
+    {
+      "pattern": "api.sad-aqah.app/*",
+      "zone_name": "sad-aqah.app"
+    }
+  ],
+  "upload_source_maps": true,
+  "observability": {
+    "enabled": true
+  },
+  "vars": {
+    "APP_NAME": "Mizan API",
+    "ENV": "production",
+    "ACCESS_TOKEN_EXPIRE_MINUTES": "15",
+    "APP_URL": "https://api.sad-aqah.app",
+    "S3_BUCKET": "mizan-books",
+    "S3_REGION": "auto",
+    "S3_USE_SSL": "true",
+    "S3_ENDPOINT_URL": "https://8954046b088e945db776a085eff8f33b.r2.cloudflarestorage.com",
+    "CONTAINER_INSTANCE_TYPE": "basic",
+    "BACKUP_RETENTION_DAYS": "30",
+    "API_INACTIVITY_TIMEOUT_MS": "900000",
+    "WORKER_INACTIVITY_TIMEOUT_MS": "21600000"
+  },
+  "containers": [
+    {
+      "class_name": "MizanContainer",
+      "scheduling_policy": "durable_object",
+      "images": {
+        "base": {
+          "dockerfile": "./Dockerfile"
+        }
+      }
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "MIZAN_CONTAINER",
+        "class_name": "MizanContainer"
+      }
+    ]
+  },
+  "exports": {
+    "MizanContainer": {
+      "type": "durable-object",
+      "storage": "sqlite"
+    }
+  },
+  "triggers": {
+    "crons": [
+      "* * * * *",
+      "*/5 * * * *",
+      "5 0 * * *",
+      "0 0 * * 1",
+      "17 3 * * *"
+    ]
+  }
+}

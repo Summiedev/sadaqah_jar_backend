@@ -1,5 +1,6 @@
 """Firebase Cloud Messaging delivery for registered user devices."""
 
+import json
 import logging
 from pathlib import Path
 
@@ -11,26 +12,71 @@ from app.users.models import UserDevice
 logger = logging.getLogger(__name__)
 
 
-def _firebase_messaging():
-    """Initialize Firebase once, only when push delivery is configured."""
+def _load_credential():
+    """Load a Firebase service-account certificate from JSON env or a file.
+
+    Returns ``(credential, source, reason)``. ``credential`` is ``None`` when
+    push delivery is not configured or credentials are invalid; ``reason``
+    explains which case applies.
+    """
+    raw_json = (settings.FCM_SERVICE_ACCOUNT_JSON or "").strip()
+    if raw_json:
+        try:
+            data = json.loads(raw_json)
+        except json.JSONDecodeError:
+            logger.error("FCM_SERVICE_ACCOUNT_JSON is not valid JSON")
+            return None, "FCM_SERVICE_ACCOUNT_JSON", "invalid_credentials"
+        if not isinstance(data, dict):
+            logger.error("FCM_SERVICE_ACCOUNT_JSON must contain a JSON object")
+            return None, "FCM_SERVICE_ACCOUNT_JSON", "invalid_credentials"
+        try:
+            from firebase_admin import credentials
+
+            return credentials.Certificate(data), "FCM_SERVICE_ACCOUNT_JSON", None
+        except Exception:
+            logger.exception("Unable to parse FCM_SERVICE_ACCOUNT_JSON")
+            return None, "FCM_SERVICE_ACCOUNT_JSON", "invalid_credentials"
+
     if not settings.FCM_SERVICE_ACCOUNT_PATH:
-        return None
+        return None, None, "not_configured"
+
     credential_path = Path(settings.FCM_SERVICE_ACCOUNT_PATH)
     if not credential_path.is_file():
         logger.error("FCM service-account file does not exist: %s", credential_path)
-        return None
+        return None, str(credential_path), "credential_file_missing"
+    try:
+        from firebase_admin import credentials
+
+        return credentials.Certificate(str(credential_path)), str(credential_path), None
+    except Exception:
+        logger.exception("Unable to parse FCM service-account file: %s", credential_path)
+        return None, str(credential_path), "invalid_credentials"
+
+
+def _get_messaging(credential):
     try:
         import firebase_admin
-        from firebase_admin import credentials, messaging
-
-        try:
-            firebase_admin.get_app()
-        except ValueError:
-            firebase_admin.initialize_app(credentials.Certificate(str(credential_path)))
-        return messaging
+        from firebase_admin import messaging
     except Exception:
-        logger.exception("Unable to initialize Firebase Admin SDK")
+        logger.exception("Firebase Admin SDK import failed")
         return None
+    try:
+        firebase_admin.get_app()
+    except ValueError:
+        try:
+            firebase_admin.initialize_app(credential)
+        except Exception:
+            logger.exception("Unable to initialize Firebase Admin SDK")
+            return None
+    return messaging
+
+
+def _firebase_messaging():
+    """Initialize Firebase once, only when push delivery is configured."""
+    credential, _source, _reason = _load_credential()
+    if credential is None:
+        return None
+    return _get_messaging(credential)
 
 
 def validate_push_configuration() -> dict:
@@ -42,32 +88,17 @@ def validate_push_configuration() -> dict:
     is intended to be logged at startup so operators immediately see whether
     push is live.
     """
-    if not settings.FCM_SERVICE_ACCOUNT_PATH:
-        logger.warning(
-            "Push delivery DISABLED: FCM_SERVICE_ACCOUNT_PATH is not set. "
-            "In-app notifications will still be created, but no device push "
-            "notifications will be sent."
-        )
-        return {"enabled": False, "reason": "not_configured"}
+    credential, source, reason = _load_credential()
+    if credential is None:
+        logger.warning("Push delivery DISABLED: %s (source=%s)", reason, source or "unset")
+        return {"enabled": False, "reason": reason}
 
-    credential_path = Path(settings.FCM_SERVICE_ACCOUNT_PATH)
-    if not credential_path.is_file():
-        logger.error(
-            "Push delivery DISABLED: FCM service-account file not found at %s",
-            credential_path,
-        )
-        return {"enabled": False, "reason": "credential_file_missing"}
-
-    messaging = _firebase_messaging()
+    messaging = _get_messaging(credential)
     if messaging is None:
-        logger.error(
-            "Push delivery DISABLED: Firebase Admin SDK failed to initialize "
-            "with credentials at %s",
-            credential_path,
-        )
+        logger.error("Push delivery DISABLED: Firebase Admin SDK failed to initialize")
         return {"enabled": False, "reason": "init_failed"}
 
-    logger.info("Push delivery ENABLED via FCM (%s)", credential_path)
+    logger.info("Push delivery ENABLED via FCM (%s)", source)
     return {"enabled": True, "reason": None}
 
 

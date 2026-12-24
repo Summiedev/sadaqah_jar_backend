@@ -9,6 +9,7 @@ import logging
 from typing import BinaryIO
 
 import boto3
+from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import HTTPException, status
 
@@ -16,7 +17,11 @@ logger = logging.getLogger(__name__)
 
 
 def _get_s3_client():
-    """Create and return an S3 client from environment configuration."""
+    """Create and return an S3 client from environment configuration.
+
+    Cloudflare R2 requires SigV4 signatures and ``S3_REGION=auto``; AWS S3 and
+    MinIO continue to work with the same client options.
+    """
     return boto3.client(
         "s3",
         endpoint_url=os.getenv("S3_ENDPOINT_URL", ""),
@@ -24,6 +29,10 @@ def _get_s3_client():
         aws_secret_access_key=os.getenv("S3_SECRET_KEY", ""),
         region_name=os.getenv("S3_REGION", "us-east-1"),
         use_ssl=os.getenv("S3_USE_SSL", "false").lower() == "true",
+        config=Config(
+            signature_version="s3v4",
+            retries={"max_attempts": 3, "mode": "standard"},
+        ),
     )
 
 
@@ -122,6 +131,62 @@ def get_presigned_url(bucket: str, key: str, expires_in: int = 3600) -> str:
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="Failed to generate download URL",
         ) from exc
+
+
+def upload_file_from_path(
+    key: str,
+    path: str,
+    content_type: str = "application/octet-stream",
+) -> str:
+    """Upload a file from disk using multipart transfer.
+
+    Unlike :func:`upload_file`, this streams the file instead of reading it
+    into memory, so it is suited to large artifacts such as database backups.
+    Returns the object key.
+    """
+    s3 = _get_s3_client()
+    bucket = _get_bucket()
+
+    try:
+        s3.upload_file(path, bucket, key, ExtraArgs={"ContentType": content_type})
+    except (ClientError, BotoCoreError) as exc:
+        logger.warning("S3 upload failed for key %s: %s", key, exc)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Failed to upload file",
+        ) from exc
+
+    return key
+
+
+def list_objects(prefix: str) -> list[dict]:
+    """List objects under ``prefix`` as ``{"key", "last_modified", "size"}``.
+
+    Returns an empty list when the prefix has no objects.
+    """
+    s3 = _get_s3_client()
+    bucket = _get_bucket()
+
+    entries: list[dict] = []
+    paginator = s3.get_paginator("list_objects_v2")
+    try:
+        for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
+            for item in page.get("Contents", []):
+                entries.append(
+                    {
+                        "key": item["Key"],
+                        "last_modified": item["LastModified"],
+                        "size": item["Size"],
+                    }
+                )
+    except (ClientError, BotoCoreError) as exc:
+        logger.warning("S3 list failed for prefix %s: %s", prefix, exc)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Storage service unavailable",
+        ) from exc
+
+    return entries
 
 
 def file_exists(bucket: str, key: str) -> bool:

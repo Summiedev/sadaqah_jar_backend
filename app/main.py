@@ -8,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from app.api.router import api_router
+from app.api.internal import router as internal_router
 from app.core.config import settings
 from app.core.exceptions import AppException
 from app.core.exception_handlers import (
@@ -132,6 +133,7 @@ if settings.CORS_ORIGINS:
     )
 
 app.include_router(api_router)
+app.include_router(internal_router)
 
 
 @app.get("/health")
