@@ -89,6 +89,16 @@ async def lifespan(app: FastAPI):
 
     # Capture the running event loop so synchronous (threadpool) route handlers
     # can schedule websocket sends via manager.send_user_event_threadsafe().
+    # Warm the DB pool before serving traffic. PlanetScale is remote, so every
+    # cold TCP/TLS/pg handshake costs 1-2s; without this the first requests
+    # after a container start (or pool rotation) intermittently take seconds.
+    try:
+        from app.db.session import warm_database_pool
+
+        warm_database_pool()
+    except Exception:
+        logger.exception("Database pool warm-up failed; continuing with a cold pool")
+
     try:
         from app.core.ws_manager import manager
 

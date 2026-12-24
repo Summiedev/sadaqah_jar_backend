@@ -19,6 +19,10 @@ else:
         max_overflow=getattr(settings, "DB_MAX_OVERFLOW", 20),
         pool_timeout=getattr(settings, "DB_POOL_TIMEOUT", 30),
         pool_recycle=getattr(settings, "DB_POOL_RECYCLE", 1800),
+        # With a remote database (PlanetScale etc.) each cold connection pays
+        # a TCP + TLS + pg handshake of 1-2s. Reusing the most recently
+        # returned connection keeps the warm ones in rotation.
+        pool_use_lifo=getattr(settings, "DB_POOL_USE_LIFO", True),
     )
     # Postgres statement-timeout backstop: any single query that runs longer
     # than this is aborted by the server, so a slow/blocked query (e.g. under
@@ -44,9 +48,34 @@ Every request gets: one session,does work,then throws it away
 """
 SessionLocal = sessionmaker(
     autocommit=False,
-    autoflush=False,  # don't automatically save changes
+    autoflush=False,  # don't automatically save things
     bind=engine,
 )
+
+
+def warm_database_pool() -> int:
+    """Open ``DB_POOL_WARMUP_CONNECTIONS`` connections up front.
+
+    Remote Postgres providers charge a full TCP/TLS/pg handshake (~1-2s) per
+    new connection. Opening a few before serving traffic keeps the first
+    requests fast and avoids a cold pool under a burst. Returns how many
+    connections are now idle in the pool; never raises.
+    """
+    if engine.dialect.name == "sqlite":
+        return 0
+    target = max(0, int(getattr(settings, "DB_POOL_WARMUP_CONNECTIONS", 0)))
+    opened: list = []
+    try:
+        for _ in range(target):
+            opened.append(engine.connect())
+    except Exception:
+        # Startup must not fail because of pool warm-up (e.g. a transient DB
+        # network blip); the pool will fill on demand.
+        pass
+    finally:
+        for connection in opened:
+            connection.close()
+    return engine.pool.checkedin()
 
 
 def get_db():

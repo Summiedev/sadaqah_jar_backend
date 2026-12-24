@@ -40,6 +40,12 @@ class Settings(BaseSettings):
     DB_MAX_OVERFLOW: int = 10
     DB_POOL_TIMEOUT: float = 30.0
     DB_POOL_RECYCLE: int = 1800
+    # Pool warm-up: with a remote database every new TCP/TLS/pg handshake costs
+    # 1-2s, so an empty pool shows up as intermittent multi-second responses.
+    # Open this many connections at startup and reuse the most recently
+    # returned one (LIFO) so the warm connections stay hot.
+    DB_POOL_WARMUP_CONNECTIONS: int = 5
+    DB_POOL_USE_LIFO: bool = True
     DB_STATEMENT_TIMEOUT_MS: int = 15000
     REDIS_MAX_CONNECTIONS: int = 50
     CELERY_READINESS_REQUIRED: bool = False
