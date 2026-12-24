@@ -20,7 +20,9 @@ def _get_s3_client():
     """Create and return an S3 client from environment configuration.
 
     Cloudflare R2 requires SigV4 signatures and ``S3_REGION=auto``; AWS S3 and
-    MinIO continue to work with the same client options.
+    MinIO continue to work with the same client options. Virtual-hosted
+    addressing (``bucket.<endpoint>``) is used so presigned URLs hit the bucket
+    subdomain the public Internet already resolves for R2/AWS S3.
     """
     return boto3.client(
         "s3",
@@ -32,6 +34,7 @@ def _get_s3_client():
         config=Config(
             signature_version="s3v4",
             retries={"max_attempts": 3, "mode": "standard"},
+            s3={"addressing_style": "virtual"},
         ),
     )
 
@@ -115,14 +118,45 @@ def delete_file(bucket: str, key: str) -> None:
 
 
 def get_presigned_url(bucket: str, key: str, expires_in: int = 3600) -> str:
-    """Generate a presigned URL for downloading a file."""
-    s3 = _get_s3_client()
+    """Generate a presigned URL for downloading a file.
+
+    The host that signs and the host the browser later fetches must match,
+    because the signature covers the ``Host`` header. With only
+    ``S3_ENDPOINT_URL`` set (the default for R2/AWS S3/MinIO) the URL points at
+    the bucket subdomain (``<bucket>.<endpoint>``) that R2 serves on the public
+    Internet. Set ``S3_PUBLIC_ENDPOINT_URL`` only when objects are served from
+    a different public hostname (e.g. an R2 custom domain).
+    """
+    public_endpoint = os.getenv("S3_PUBLIC_ENDPOINT_URL", "").strip()
     bucket = bucket or _get_bucket()
+    if public_endpoint and public_endpoint.rstrip("/") != os.getenv(
+        "S3_ENDPOINT_URL", ""
+    ).rstrip("/"):
+        # Objects at <host>/<key>: the bucket is implied by the hostname.
+        s3 = boto3.client(
+            "s3",
+            endpoint_url=public_endpoint,
+            aws_access_key_id=os.getenv("S3_ACCESS_KEY", ""),
+            aws_secret_access_key=os.getenv("S3_SECRET_KEY", ""),
+            region_name=os.getenv("S3_REGION", "auto"),
+            use_ssl=public_endpoint.startswith("https://"),
+            config=Config(signature_version="s3v4", s3={"addressing_style": "virtual"}),
+        )
+        params = {"Bucket": bucket, "Key": key}
+    else:
+        # Virtual-hosted API URL: bucket.<account>.r2.cloudflarestorage.com
+        s3 = _get_s3_client()
+        params = {
+            "Bucket": bucket,
+            "Key": key,
+            # Keep images/PDFs renderable in an <img>/PDF viewer on mobile.
+            "ResponseContentDisposition": "inline",
+        }
 
     try:
         return s3.generate_presigned_url(
             "get_object",
-            Params={"Bucket": bucket, "Key": key},
+            Params=params,
             ExpiresIn=expires_in,
         )
     except (ClientError, BotoCoreError) as exc:

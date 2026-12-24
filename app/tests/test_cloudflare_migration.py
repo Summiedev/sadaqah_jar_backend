@@ -55,3 +55,27 @@ def test_s3_client_uses_r2_sigv4_configuration(monkeypatch):
 
     assert client.meta.config.signature_version == "s3v4"
     assert client.meta.region_name == "auto"
+
+
+def test_presign_uses_public_endpoint_when_configured(monkeypatch):
+    monkeypatch.setenv("S3_ENDPOINT_URL", "https://acct.r2.cloudflarestorage.com")
+    monkeypatch.setenv("S3_ACCESS_KEY", "test-access-key")
+    monkeypatch.setenv("S3_SECRET_KEY", "test-secret-key")
+    monkeypatch.setenv("S3_REGION", "auto")
+    monkeypatch.setenv("S3_USE_SSL", "true")
+
+    # Default: sign the virtual-hosted API URL that R2 serves publicly and
+    # keep downloads inline so images and PDFs render on mobile.
+    monkeypatch.delenv("S3_PUBLIC_ENDPOINT_URL", raising=False)
+    api_url = storage.get_presigned_url(bucket="mizan-books", key="books/1/cover/a.png")
+    assert api_url.startswith(
+        "https://mizan-books.acct.r2.cloudflarestorage.com/books/1/cover/a.png?"
+    )
+    assert "response-content-disposition=inline" in api_url
+
+    # A custom public host (e.g. R2 custom domain) is signed verbatim.
+    monkeypatch.setenv("S3_PUBLIC_ENDPOINT_URL", "https://files.example.com")
+    public_url = storage.get_presigned_url(
+        bucket="mizan-books", key="books/1/cover/a.png"
+    )
+    assert public_url.startswith("https://mizan-books.files.example.com/books/1/cover/a.png?")
