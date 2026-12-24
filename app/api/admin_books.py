@@ -87,6 +87,10 @@ def _signed_url(raw_url: str | None) -> str | None:
 
 def _detail_payload(book_detail) -> dict:
     payload = book_detail.model_dump()
+    # Sign everything, exactly like the public book endpoints: the stored
+    # value is a storage object URL, which the browser cannot use directly.
+    if payload.get("cover_url"):
+        payload["cover_url"] = _signed_url(payload.get("cover_url"))
     if payload.get("file_url"):
         payload["file_url"] = _signed_url(payload.get("file_url"))
     for page in payload.get("pages", []) or []:
@@ -229,7 +233,8 @@ async def upload_book_file(
     )
     db.commit()
     _invalidate_public_book_cache()
-    return _serialize(updated)
+    detail = service.get_book_detail(db, book_id)
+    return _detail_payload(detail) if detail else _serialize(updated)
 
 
 @router.post("/{book_id}/cover")
@@ -273,7 +278,8 @@ async def upload_book_cover(
     )
     db.commit()
     _invalidate_public_book_cache()
-    return _serialize(updated)
+    detail = service.get_book_detail(db, book_id)
+    return _detail_payload(detail) if detail else _serialize(updated)
 
 
 @router.post("/{book_id}/pages")
@@ -344,7 +350,7 @@ async def upload_book_pages(
     updated = service.get_book_detail(db, book_id)
     db.commit()
     _invalidate_public_book_cache()
-    return _serialize(updated)
+    return _detail_payload(updated)
 
 
 @router.get("/{book_id}/file/download")

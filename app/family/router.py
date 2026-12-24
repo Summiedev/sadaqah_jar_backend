@@ -44,9 +44,61 @@ DbDep = Annotated[Session, Depends(get_db)]
 CurrentUser = Annotated[User, Depends(get_current_user)]
 
 
+# NOTE: FastAPI matches routes in declaration order. The literal
+# ``/family/invitations*`` paths below and ``/books/bookmarks`` in the books
+# router must be declared before any ``/{..._id}`` path of the same prefix, or
+# the int converter claims them first and the caller gets a 422. Add new
+# literal paths above the parameterised block, not below it.
+# ROUTE_ORDER_MARKER
+
+
 # ---------------------------------------------------------------------------
-# Family CRUD
+# Invitations (literal paths first: see note above)
 # ---------------------------------------------------------------------------
+
+
+@router.get("/invitations", response_model=Envelope)
+def list_all_invitations(db: DbDep, current_user: CurrentUser):
+    """List active invitations created by the current user.
+
+    Family invite codes are shareable links rather than user-targeted
+    invitations, so there is no incoming recipient to query. The previous
+    implementation walked every family membership and called a permissioned
+    service for each family, which was both wasteful and prone to returning a
+    network-looking failure in the client.
+    """
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    rows = (
+        db.query(FamilyInvitation, Family.name)
+        .join(Family, Family.id == FamilyInvitation.family_id)
+        .filter(
+            FamilyInvitation.invited_by == current_user.id,
+            FamilyInvitation.status == InvitationStatus.PENDING,
+            FamilyInvitation.deleted_at.is_(None),
+            FamilyInvitation.expires_at > now,
+        )
+        .order_by(FamilyInvitation.created_at.desc())
+        .all()
+    )
+    results = [
+        {
+            "id": invitation.id,
+            "family_id": invitation.family_id,
+            "family_name": family_name,
+            "invite_code": invitation.invite_code,
+            "status": invitation.status.value,
+            "created_at": invitation.created_at.isoformat(),
+            "expires_at": invitation.expires_at.isoformat(),
+        }
+        for invitation, family_name in rows
+    ]
+    return Envelope(data=results)
+
+
+@router.get("/invitations/incoming", response_model=Envelope)
+def list_incoming_invitations(db: DbDep, current_user: CurrentUser):
+    """List pending invitations addressed to the signed-in user."""
+    return Envelope(data=service.list_incoming_invitations(db, current_user.id))
 
 
 @router.get("/", response_model=Envelope)
@@ -241,55 +293,6 @@ def update_intention_contribution(
     return Envelope(
         data=intention.model_dump(mode="json"), message="Contribution saved"
     )
-
-
-# ---------------------------------------------------------------------------
-# Invitations
-# ---------------------------------------------------------------------------
-
-
-@router.get("/invitations", response_model=Envelope)
-def list_all_invitations(db: DbDep, current_user: CurrentUser):
-    """List active invitations created by the current user.
-
-    Family invite codes are shareable links rather than user-targeted
-    invitations, so there is no incoming recipient to query. The previous
-    implementation walked every family membership and called a permissioned
-    service for each family, which was both wasteful and prone to returning a
-    network-looking failure in the client.
-    """
-    now = datetime.now(timezone.utc).replace(tzinfo=None)
-    rows = (
-        db.query(FamilyInvitation, Family.name)
-        .join(Family, Family.id == FamilyInvitation.family_id)
-        .filter(
-            FamilyInvitation.invited_by == current_user.id,
-            FamilyInvitation.status == InvitationStatus.PENDING,
-            FamilyInvitation.deleted_at.is_(None),
-            FamilyInvitation.expires_at > now,
-        )
-        .order_by(FamilyInvitation.created_at.desc())
-        .all()
-    )
-    results = [
-        {
-            "id": invitation.id,
-            "family_id": invitation.family_id,
-            "family_name": family_name,
-            "invite_code": invitation.invite_code,
-            "status": invitation.status.value,
-            "created_at": invitation.created_at.isoformat(),
-            "expires_at": invitation.expires_at.isoformat(),
-        }
-        for invitation, family_name in rows
-    ]
-    return Envelope(data=results)
-
-
-@router.get("/invitations/incoming", response_model=Envelope)
-def list_incoming_invitations(db: DbDep, current_user: CurrentUser):
-    """List pending invitations addressed to the signed-in user."""
-    return Envelope(data=service.list_incoming_invitations(db, current_user.id))
 
 
 @router.post(

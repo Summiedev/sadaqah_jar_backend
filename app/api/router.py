@@ -56,8 +56,11 @@ for router in (
     dashboard_router,
     family_router,
     friday_router,
-    books_router,
+    # Keep literal-prefix routers before routers that own the same prefix with
+    # a ``/{id}`` path, e.g. ``/books/bookmarks`` must be registered before
+    # ``/books/{book_id}``; otherwise FastAPI returns 422 for the literal path.
     book_bookmarks_router,
+    books_router,
     leaderboard_router,
     notifications_router,
     broadcasts_router,

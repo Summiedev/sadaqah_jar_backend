@@ -2,7 +2,17 @@
 
 from datetime import date, datetime, timezone
 
-from sqlalchemy import Integer, String, Text, cast, func, literal, select, union_all
+from sqlalchemy import (
+    Boolean,
+    Integer,
+    String,
+    Text,
+    cast,
+    func,
+    literal,
+    select,
+    union_all,
+)
 from sqlalchemy.orm import Session
 
 from app.journey import repository as repo
@@ -362,9 +372,25 @@ def list_history(
     only hydrates the requested page into the public response model.
     """
 
+    # Every bare NULL carries an explicit type: PostgreSQL resolves ``UNION
+    # ALL`` column types positionally, so an untyped NULL in the first branch
+    # makes it infer "text" and then reject the integer columns later on with
+    # "UNION types text and integer cannot be matched".
     nullable_string = literal(None, type_=String())
     nullable_text = literal(None, type_=Text())
     nullable_int = literal(None, type_=Integer())
+    nullable_bool = literal(None, type_=Boolean())
+
+    def _normalize(expr):
+        # Coerce only when the type is known; Python-side defaults (e.g.
+        # ``mapped_column(default=...)``) leave ``expr.type`` as None.
+        sql_type = getattr(expr, "type", None)
+        if sql_type is None:
+            return expr
+        try:
+            return cast(expr, sql_type)
+        except Exception:  # pragma: no cover - defensive for exotic types
+            return expr
 
     def event_projection(
         source: str,
@@ -378,23 +404,23 @@ def list_history(
         value_2=nullable_string,
         value_int_1=nullable_int,
         value_int_2=nullable_int,
-        value_bool=literal(None),
+        value_bool=nullable_bool,
         extra_json=nullable_text,
     ):
         return select(
             literal(source, type_=String()).label("source"),
             cast(source_id, Integer).label("source_id"),
             literal(kind, type_=String()).label("kind"),
-            title.label("title"),
-            description.label("description"),
+            _normalize(title).label("title"),
+            _normalize(description).label("description"),
             occurred_at.label("occurred_at"),
             cast(reference_id, Integer).label("reference_id"),
-            value_1.label("value_1"),
-            value_2.label("value_2"),
-            value_int_1.label("value_int_1"),
-            value_int_2.label("value_int_2"),
-            value_bool.label("value_bool"),
-            extra_json.label("extra_json"),
+            _normalize(value_1).label("value_1"),
+            _normalize(value_2).label("value_2"),
+            _normalize(value_int_1).label("value_int_1"),
+            _normalize(value_int_2).label("value_int_2"),
+            _normalize(value_bool).label("value_bool"),
+            _normalize(extra_json).label("extra_json"),
         )
 
     source_queries = [

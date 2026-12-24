@@ -21,6 +21,11 @@ from app.books.bookmark_schemas import (
 
 router = APIRouter(prefix="/books", tags=["books"])
 
+# Route order matters: this router must be included *before* the main books
+# router (see app/api/router.py) so ``GET /books/bookmarks`` is matched before
+# ``GET /books/{book_id}``; otherwise the int path validator claims
+# "bookmarks" and the request fails with 422.
+
 DbDep = Annotated[Session, Depends(get_db)]
 CurrentUser = Annotated[User, Depends(get_current_user)]
 
