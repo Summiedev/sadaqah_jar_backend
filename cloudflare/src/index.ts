@@ -58,6 +58,22 @@ const CONTAINER_ENV_KEYS = [
   "BACKUP_RETENTION_DAYS",
 ] as const;
 
+const CONTAINER_SECRET_ENV_KEYS = [
+  "DATABASE_URL",
+  "REDIS_URL",
+  "JWT_SECRET",
+  "GOOGLE_CLIENT_ID",
+  "GOOGLE_CLIENT_SECRET",
+  "RESEND_API_KEY",
+  "SMTP_PASSWORD",
+  "FCM_SERVICE_ACCOUNT_JSON",
+  "QF_CLIENT_ID",
+  "QF_CLIENT_SECRET",
+  "S3_ACCESS_KEY",
+  "S3_SECRET_KEY",
+  "INTERNAL_CRON_SECRET",
+] as const;
+
 type ContainerRole = "api" | "worker";
 type InstanceType =
   | "lite"
@@ -86,6 +102,22 @@ function buildContainerEnv(env: Env): Record<string, string> {
     const value = env[key];
     if (typeof value === "string" && value.length > 0) {
       result[key] = value;
+    }
+  }
+  // These only ever live in Wrangler *secrets* (the non-secret `vars` block
+  // in wrangler.jsonc). On Cloudflare, `env.X` reads secrets fine, but passing
+  // them into a container requires them in the container's env map, so add
+  // them explicitly and fail loudly if a deployment forgot to set one.
+  for (const key of CONTAINER_SECRET_ENV_KEYS) {
+    const value = env[key];
+    if (typeof value === "string" && value.length > 0) {
+      result[key] = value;
+    } else if (
+      key === "FCM_SERVICE_ACCOUNT_JSON" ||
+      key === "INTERNAL_CRON_SECRET" ||
+      key === "DATABASE_URL"
+    ) {
+      console.error(`Required secret ${key} is missing; container features that need it will fail`);
     }
   }
   return result;
@@ -332,16 +364,24 @@ async function dispatchCronJob(env: Env, job: string): Promise<void> {
     return;
   }
 
-  const response = await env.MIZAN_CONTAINER.getByName("api").fetch(
-    `https://container/internal/cron/${job}`,
-    {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "x-internal-cron-secret": secret,
+  let response: Response;
+  try {
+    response = await env.MIZAN_CONTAINER.getByName("api").fetch(
+      `https://container/internal/cron/${job}`,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-internal-cron-secret": secret,
+        },
       },
-    },
-  );
+    );
+  } catch (error) {
+    // A rejected fetch (e.g. while a container is still starting) must not
+    // escape as an unhandled rejection; log it so the cron history is clean.
+    console.error(`Cron job ${job} request failed:`, error);
+    return;
+  }
 
   if (!response.ok) {
     const body = await response.text().catch(() => "");
@@ -364,7 +404,7 @@ export default {
 
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     if (controller.cron === "* * * * *") {
-      ctx.waitUntil(ensureContainers(env));
+      ctx.waitUntil(ensureContainers(env).catch((error) => console.error("Container keepalive failed:", error)));
       return;
     }
 
@@ -373,6 +413,6 @@ export default {
       console.warn(`Unhandled cron expression: ${controller.cron}`);
       return;
     }
-    ctx.waitUntil(dispatchCronJob(env, job));
+    ctx.waitUntil(dispatchCronJob(env, job).catch((error) => console.error(`Cron job ${job} failed:`, error)));
   },
 } satisfies ExportedHandler<Env>;
