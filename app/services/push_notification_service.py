@@ -128,6 +128,18 @@ def send_push_notification(
         .filter(UserDevice.user_id == user_id, UserDevice.push_token.is_not(None))
         .all()
     )
+    # The same token can be registered more than once (reinstall, device row
+    # recreated, two installs sharing a token). Sending to each row would push
+    # the identical notification twice, so collapse to unique tokens.
+    seen_tokens: set[str] = set()
+    unique_devices = []
+    for device in devices:
+        token = (device.push_token or "").strip()
+        if not token or token in seen_tokens:
+            continue
+        seen_tokens.add(token)
+        unique_devices.append(device)
+    devices = unique_devices
     if not devices:
         logger.warning(
             "Push delivery skipped for user %s: no registered device token",

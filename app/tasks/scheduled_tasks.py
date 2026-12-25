@@ -4,6 +4,8 @@ import logging
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+from sqlalchemy import and_, or_
+
 from app.core.cache import cache_daily_acts
 from app.core.celery_app import celery_app
 from app.db.session import SessionLocal
@@ -902,11 +904,29 @@ def _deliver_schedule(db, schedule_id: int) -> bool | None:
 
     Returns True when delivered, False when attempted but no device received
     it, and None when there was nothing to do (missing/cancelled/already sent).
+
+    The row is *claimed* with a single conditional UPDATE before any push is
+    sent. Without that, the Celery ETA task and the once-a-minute sweeper can
+    both read "scheduled" at the same instant and each deliver the same
+    reminder, which is exactly how a device ends up with two notifications for
+    one prayer.
     """
-    schedule = db.get(ScheduledNotification, schedule_id)
-    if schedule is None or schedule.status not in {"scheduled", "queued"}:
-        return None
     now = datetime.now(timezone.utc).replace(tzinfo=None)
+    claimed = (
+        db.query(ScheduledNotification)
+        .filter(
+            ScheduledNotification.id == schedule_id,
+            ScheduledNotification.status.in_({"scheduled", "queued"}),
+        )
+        .update({"status": "sending"}, synchronize_session=False)
+    )
+    db.commit()
+    if not claimed:
+        return None
+
+    schedule = db.get(ScheduledNotification, schedule_id)
+    if schedule is None:
+        return None
     if schedule.scheduled_for is not None and (
         now - schedule.scheduled_for > REMINDER_MAX_LATENESS
     ):
@@ -990,6 +1010,35 @@ def _deliver_schedule(db, schedule_id: int) -> bool | None:
     return bool(delivered)
 
 
+def _reclaim_stale(db, schedule_id: int, stale_cutoff) -> bool:
+    """Return True when the row is deliverable, reclaiming a crashed send.
+
+    Normal rows pass straight through; only rows left in ``sending`` (a worker
+    died mid-delivery) are put back to ``scheduled`` so they can retry.
+    """
+    status = (
+        db.query(ScheduledNotification.status)
+        .filter(ScheduledNotification.id == schedule_id)
+        .scalar()
+    )
+    if status is None:
+        return False
+    if status != "sending":
+        return True
+    updated = (
+        db.query(ScheduledNotification)
+        .filter(
+            ScheduledNotification.id == schedule_id,
+            ScheduledNotification.status == "sending",
+        )
+        .update({"status": "scheduled"}, synchronize_session=False)
+    )
+    db.commit()
+    if updated:
+        logger.warning("Reclaimed stale in-flight reminder %s", schedule_id)
+    return bool(updated)
+
+
 @celery_app.task
 def deliver_due_scheduled_notifications(batch_size: int = 200) -> dict[str, int]:
     """Deliver every reminder whose time has passed but which never went out.
@@ -1008,12 +1057,22 @@ def deliver_due_scheduled_notifications(batch_size: int = 200) -> dict[str, int]
     try:
         now = datetime.now(timezone.utc).replace(tzinfo=None)
         # A small grace keeps a reminder that is due this exact minute from
-        # racing its own ETA task.
+        # racing its own ETA task. Rows stuck in "sending" for over 15 minutes
+        # are retaken: that means a worker died mid-delivery.
+        stale_cutoff = now - timedelta(minutes=15)
         due = (
             db.query(ScheduledNotification.id)
             .filter(
-                ScheduledNotification.status.in_({"scheduled", "queued"}),
-                ScheduledNotification.scheduled_for <= now,
+                or_(
+                    and_(
+                        ScheduledNotification.status.in_({"scheduled", "queued"}),
+                        ScheduledNotification.scheduled_for <= now,
+                    ),
+                    and_(
+                        ScheduledNotification.status == "sending",
+                        ScheduledNotification.scheduled_for <= stale_cutoff,
+                    ),
+                )
             )
             .order_by(ScheduledNotification.scheduled_for.asc())
             .limit(batch_size)
@@ -1021,6 +1080,8 @@ def deliver_due_scheduled_notifications(batch_size: int = 200) -> dict[str, int]
         )
         for (schedule_id,) in due:
             try:
+                if not _reclaim_stale(db, schedule_id, stale_cutoff):
+                    continue
                 outcome = _deliver_schedule(db, schedule_id)
             except Exception:
                 db.rollback()
