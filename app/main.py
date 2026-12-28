@@ -18,6 +18,7 @@ from app.core.exception_handlers import (
 )
 from app.core.observability import request_metrics, set_request_id, start_timer
 from app.core.logger import logger
+from app.middleware.public_host import PublicHostMiddleware
 
 
 class RequestIdMiddleware(BaseHTTPMiddleware):
@@ -132,6 +133,7 @@ app = FastAPI(
 app.add_middleware(RequestIdMiddleware)
 app.add_middleware(RequestMetricsMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
+app.add_middleware(PublicHostMiddleware)
 
 if settings.CORS_ORIGINS:
     app.add_middleware(
