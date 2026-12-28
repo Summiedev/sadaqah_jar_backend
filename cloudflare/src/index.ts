@@ -211,6 +211,11 @@ export class MizanContainer extends DurableObject<Env> {
     forwardedUrl.host = "container";
     const forwarded = new Request(forwardedUrl, request);
     forwarded.headers.delete("host");
+    // Uvicorn builds absolute URLs (307 trailing-slash redirects, OAuth
+    // callbacks, file links) from the Host header. Without the public host it
+    // emits https://container/..., which no client outside the container can
+    // resolve, so a request to /notifications or /family died on the redirect.
+    forwarded.headers.set("host", incomingUrl.host);
     forwarded.headers.set("x-forwarded-proto", incomingUrl.protocol.replace(":", ""));
     forwarded.headers.set("x-forwarded-host", incomingUrl.host);
 
