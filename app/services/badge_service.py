@@ -5,7 +5,6 @@ from app.models.badge import Badge
 from app.models.jar import Jar
 from app.models.user_badge import UserBadge
 from app.models.user_streak import UserStreak
-from app.services.leaderboard_service import get_user_rank_global
 
 # Badge thresholds per category
 STREAK_BADGES = [(7, "7-Day Streak"), (30, "30-Day Streak"), (100, "100-Day Streak")]
@@ -70,18 +69,6 @@ def _check_jar_badges(db: Session, user_id: int, commit: bool = True):
 
 
 def check_and_award_badges(db, user_id: int, commit: bool = True):
-    # Rank badges (existing)
-    try:
-        rank_data = get_user_rank_global(user_id)
-    except Exception:
-        rank_data = None
-    if rank_data:
-        rank = rank_data["rank"]
-        if rank and rank <= 10:
-            give_user_badge(db, user_id, "Top 10 Global", commit=commit)
-        if rank == 1:
-            give_user_badge(db, user_id, "Global Champion", commit=commit)
-
     # Streak badges
     _check_streak_badges(db, user_id, commit=commit)
 

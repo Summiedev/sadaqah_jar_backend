@@ -3,12 +3,18 @@ import asyncio
 import json
 import logging
 import threading
+import time
+from datetime import datetime, timezone
 from uuid import uuid4
 from typing import Dict, List, Optional
 from fastapi import WebSocket
 import redis
 
-from app.core.cache import redis_client
+from app.core.cache import (
+    _handle_quota_exhaustion,
+    budget,
+    redis_client,
+)
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
@@ -18,6 +24,9 @@ logger = logging.getLogger(__name__)
 # memory / file descriptors, and every broadcast fans out to all of them.
 MAX_CONNECTIONS_PER_KEY = 5
 WS_EVENTS_CHANNEL = "mizan:ws:events"
+# Set of API instances currently listening for cross-process events.
+INSTANCES_KEY = "mizan:ws:instances"
+INSTANCE_TTL_SECONDS = 120
 
 
 class ConnectionManager:
@@ -30,6 +39,8 @@ class ConnectionManager:
         self._instance_id = uuid4().hex
         self._listener_thread: Optional[threading.Thread] = None
         self._listener_stop = threading.Event()
+        self._peer_check_at = 0.0
+        self._peer_seen_recently = False
 
     def bind_loop(self, loop: Optional[asyncio.AbstractEventLoop] = None) -> None:
         """Capture the running event loop. Call once during app startup."""
@@ -61,6 +72,8 @@ class ConnectionManager:
         self._listener_thread = None
 
     def _publish_remote_event(self, scope: str, key: int, data: dict) -> None:
+        if not budget.should_use_remote():
+            return
         try:
             redis_client.publish(
                 WS_EVENTS_CHANNEL,
@@ -73,8 +86,35 @@ class ConnectionManager:
                     }
                 ),
             )
+            budget.record()
         except redis.RedisError as exc:
+            _handle_quota_exhaustion(exc, "websocket publish")
             logger.warning("ws redis publish failed; local delivery only: %s", exc)
+
+    def _heartbeat_instance(self, listener_client) -> None:
+        """Announce this instance so peers know to publish to it.
+
+        The membership set only changes every couple of minutes, so this is a
+        handful of commands per hour rather than per event.
+        """
+        if not budget.should_use_remote():
+            return
+        try:
+            pipe = listener_client.pipeline(transaction=False)
+            pipe.zadd(
+                INSTANCES_KEY,
+                {self._instance_id: datetime.now(timezone.utc).timestamp()},
+            )
+            pipe.zremrangebyscore(
+                INSTANCES_KEY,
+                0,
+                datetime.now(timezone.utc).timestamp() - INSTANCE_TTL_SECONDS,
+            )
+            pipe.expire(INSTANCES_KEY, INSTANCE_TTL_SECONDS * 2)
+            pipe.execute()
+            budget.record(3)
+        except redis.RedisError as exc:
+            _handle_quota_exhaustion(exc, "websocket heartbeat")
 
     def _listen_for_remote_events(self) -> None:
         """Relay cross-process events until application shutdown.
@@ -98,7 +138,12 @@ class ConnectionManager:
                 )
                 pubsub = listener_client.pubsub(ignore_subscribe_messages=True)
                 pubsub.subscribe(WS_EVENTS_CHANNEL)
+                self._heartbeat_instance(listener_client)
+                last_heartbeat = time.monotonic()
                 while not self._listener_stop.is_set():
+                    if time.monotonic() - last_heartbeat > INSTANCE_TTL_SECONDS / 2:
+                        self._heartbeat_instance(listener_client)
+                        last_heartbeat = time.monotonic()
                     message = pubsub.get_message(timeout=1.0)
                     if message is None:
                         continue
@@ -199,8 +244,34 @@ class ConnectionManager:
         if not conns:
             self.user_connections.pop(user_id, None)
 
+    def _should_publish_remote(self) -> bool:
+        """Publish across processes only when another API instance exists.
+
+        The container runs a single API instance, yet every mutation published
+        to Redis Pub/Sub and the process kept a live listener connection open:
+        one command per event plus a standing connection on a hosted plan.
+        Other instances announce themselves in a Redis set (refreshed by the
+        listener heartbeat), so a single instance never pays for the bridge.
+        """
+        if self._remote_peer_seen:
+            return True
+        if not budget.should_use_remote():
+            return False
+        now = time.monotonic()
+        if now - self._peer_check_at < 60:
+            return self._peer_seen_recently
+        self._peer_check_at = now
+        try:
+            others = redis_client.zcard(INSTANCES_KEY) or 0
+            budget.record()
+            self._peer_seen_recently = others > 1
+        except redis.RedisError as exc:
+            _handle_quota_exhaustion(exc, "websocket bridge")
+            self._peer_seen_recently = False
+        return self._peer_seen_recently
+
     async def send_user_event(self, user_id: int, data: dict, *, publish: bool = True):
-        if publish:
+        if publish and self._should_publish_remote():
             self._publish_remote_event("user", user_id, data)
         await self._broadcast(self.user_connections, user_id, data)
 
@@ -226,7 +297,7 @@ class ConnectionManager:
             self.family_connections.pop(jar_id, None)
 
     async def send_family_event(self, jar_id: int, data: dict, *, publish: bool = True):
-        if publish:
+        if publish and self._should_publish_remote():
             self._publish_remote_event("family", jar_id, data)
         await self._broadcast(self.family_connections, jar_id, data)
 

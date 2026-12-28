@@ -19,10 +19,24 @@ def test_pubsub_listener_uses_idle_safe_dedicated_redis_connection(monkeypatch):
         def close(self):
             captured["pubsub_closed"] = True
 
+    class FakePipeline:
+        def __getattr__(self, name):
+            def queue(*args, **kwargs):
+                captured.setdefault("pipeline_ops", []).append(name)
+                return self
+
+            return queue
+
+        def execute(self):
+            return []
+
     class FakeRedis:
         def pubsub(self, *, ignore_subscribe_messages):
             captured["ignore_subscribe_messages"] = ignore_subscribe_messages
             return FakePubSub()
+
+        def pipeline(self, transaction=False):
+            return FakePipeline()
 
         def close(self):
             captured["client_closed"] = True

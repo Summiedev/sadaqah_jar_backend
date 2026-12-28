@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.core.envelope import Envelope
-from app.core.cache import cache_json, get_cached_json
+from app.core.cache import get_or_load_json
 from app.db.deps import get_db
 from app.quran import service
 from app.quran.schemas import QuranBookmarkCreate
@@ -20,21 +20,18 @@ _QURAN_CACHE_TTL = 60 * 60
 
 
 def _cached_quran(key: str, producer):
-    cached = get_cached_json(key)
-    if cached is not None:
-        return cached
-    data = producer()
-    if isinstance(data, list):
-        serializable = [
-            item.model_dump(mode="json") if hasattr(item, "model_dump") else item
-            for item in data
-        ]
-    else:
-        serializable = (
-            data.model_dump(mode="json") if hasattr(data, "model_dump") else data
-        )
-    cache_json(key, serializable, ttl=_QURAN_CACHE_TTL)
-    return data
+    def load():
+        data = producer()
+        if isinstance(data, list):
+            return [
+                item.model_dump(mode="json")
+                if hasattr(item, "model_dump")
+                else item
+                for item in data
+            ]
+        return data.model_dump(mode="json") if hasattr(data, "model_dump") else data
+
+    return get_or_load_json(key, ttl=_QURAN_CACHE_TTL, loader=load)
 
 
 @router.get("/surahs", response_model=Envelope)

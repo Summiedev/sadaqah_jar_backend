@@ -56,9 +56,15 @@ def _create_user(db, username, email, role=Role.USER) -> User:
 
 
 def _clean_books(db):
+    from app.core.cache import invalidate_cache_pattern
+
     db.query(BookChapter).delete(synchronize_session=False)
+    db.query(BookPage).delete(synchronize_session=False)
     db.query(Book).delete(synchronize_session=False)
     db.commit()
+    # Rows are recreated with recycled primary keys, so drop cached details.
+    invalidate_cache_pattern("catalogue:book:*")
+    invalidate_cache_pattern("catalogue:books:*")
 
 
 def test_list_books_returns_published_only(db):
@@ -121,6 +127,13 @@ def test_public_book_page_url_is_stable_for_later_offline_fetches(db):
     assert response.json()["data"]["pages"][0]["image_url"] == (
         f"/books/{book.id}/pages/3/image"
     )
+    _clean_books(db)
+
+
+def test_book_detail_includes_chapters(db):
+    # Its own test (and its own rows) because details are now cached per book
+    # for the TTL, so mutating a previously fetched book in the same test
+    # would legitimately keep serving the cached copy.
     _clean_books(db)
     book = Book(
         title="Detail Test",

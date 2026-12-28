@@ -48,6 +48,10 @@ class Settings(BaseSettings):
     DB_POOL_USE_LIFO: bool = True
     DB_STATEMENT_TIMEOUT_MS: int = 15000
     REDIS_MAX_CONNECTIONS: int = 50
+    # Hosted Redis (Upstash free) bills per command. Reads are served from a
+    # process cache and counter writes are batched; this cap bounds the daily
+    # command spend and makes the app fall back to Postgres once reached.
+    REDIS_DAILY_COMMAND_BUDGET: int = 8000
     CELERY_READINESS_REQUIRED: bool = False
     CELERY_INSPECT_TIMEOUT_SECONDS: float = 0.5
 

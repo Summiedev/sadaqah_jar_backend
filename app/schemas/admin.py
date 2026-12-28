@@ -88,8 +88,4 @@ class EvidenceUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-class LeaderboardSeasonUpsert(BaseModel):
-    start_date: date
-    end_date: date
 
-    model_config = ConfigDict(extra="forbid")

@@ -108,6 +108,25 @@ async def lifespan(app: FastAPI):
     except Exception:
         logger.exception("Failed to bind websocket event loop at startup")
 
+    # Flush the Redis usage counter periodically instead of one command per
+    # request.
+    try:
+        import threading
+
+        from app.core.cache import budget
+
+        def _flush_loop() -> None:
+            stop = getattr(app.state, "redis_flush_stop", None)
+            while stop is not None and not stop.wait(30):
+                budget.flush()
+
+        app.state.redis_flush_stop = threading.Event()
+        threading.Thread(
+            target=_flush_loop, name="redis-budget-flush", daemon=True
+        ).start()
+    except Exception:
+        logger.exception("Failed to start Redis budget flusher")
+
     logger.info("API startup complete")
 
     yield
@@ -117,6 +136,15 @@ async def lifespan(app: FastAPI):
         manager.stop_pubsub_listener()
     except Exception:
         logger.exception("Failed to stop websocket Redis listener")
+    try:
+        stop = getattr(app.state, "redis_flush_stop", None)
+        if stop is not None:
+            stop.set()
+        from app.core.cache import budget
+
+        budget.flush()
+    except Exception:
+        logger.exception("Failed to flush Redis budget at shutdown")
     logger.info("API shutdown")
 
 
@@ -183,10 +211,13 @@ def readiness():
         checks["database"] = "unavailable"
 
     try:
-        from app.core.cache import redis_client
+        from app.core.cache import budget, redis_client
 
+        budget.flush()
         redis_client.ping()
+        budget.record()
         checks["redis"] = "ok"
+        checks["redis_usage"] = budget.usage_today()
     except Exception:
         logger.exception("Readiness Redis check failed")
         checks["redis"] = "unavailable"

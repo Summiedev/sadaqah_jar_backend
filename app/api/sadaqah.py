@@ -36,12 +36,6 @@ from app.services.ramadan_service import (
     is_ramadan as ramadan_is_ramadan,
     is_last_10_nights as ramadan_last10,
 )
-from app.services.leaderboard_service import (
-    increment_friday,
-    increment_global,
-    increment_ramadan,
-    increment_weekly,
-)
 
 from app.tasks.scheduled_tasks import jar_completion_celebration
 
@@ -402,18 +396,9 @@ def add_star(
         raise
 
     # ── Post-commit side effects ──────────────────────────────────────────
-    # Leaderboard updates and websocket delivery are safe to fail without
-    # rolling back the database write.  Log and continue.
-
-    try:
-        increment_global(user_id, multiplier)
-        increment_weekly(user_id, multiplier)
-        if ramadan:
-            increment_ramadan(user_id, multiplier)
-        if friday:
-            increment_friday(user_id, multiplier)
-    except Exception:
-        logger.exception("Failed to update leaderboard caches for user %s", user_id)
+    # Websocket delivery is safe to fail without rolling back the database
+    # write. Log and continue. (Star leaderboards were removed; there is no
+    # longer any Redis write per recorded act here.)
 
     # Schedule the websocket push onto the main event loop; this handler is
     # sync (runs on the threadpool) so we cannot await here.

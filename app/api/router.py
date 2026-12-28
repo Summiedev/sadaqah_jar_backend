@@ -25,7 +25,6 @@ from app.api.friday import router as friday_router
 from app.books.router import router as books_router
 from app.books.bookmark_router import router as book_bookmarks_router
 from app.goals.router import router as goals_router
-from app.api.leaderboard import router as leaderboard_router
 from app.notifications.router import router as notifications_router
 from app.quran.router import router as quran_router
 from app.api.sadaqah import router as sadaqah_router
@@ -38,7 +37,6 @@ from app.api.admin_charities import router as admin_charities_router
 from app.api.admin_broadcasts import router as admin_broadcasts_router
 from app.api.broadcasts import router as broadcasts_router
 from app.api.admin_evidence import router as admin_evidence_router
-from app.api.admin_leaderboard_seasons import router as admin_leaderboard_seasons_router
 from app.api.admin_ops import router as admin_ops_router
 from app.journey.router import router as journey_router
 from app.users.router import auth_router, router as users_router
@@ -61,7 +59,6 @@ for router in (
     # ``/books/{book_id}``; otherwise FastAPI returns 422 for the literal path.
     book_bookmarks_router,
     books_router,
-    leaderboard_router,
     notifications_router,
     broadcasts_router,
     quran_router,
@@ -76,7 +73,6 @@ for router in (
     admin_charities_router,
     admin_broadcasts_router,
     admin_evidence_router,
-    admin_leaderboard_seasons_router,
     admin_ops_router,
     journey_router,
     goals_router,

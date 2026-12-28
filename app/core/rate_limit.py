@@ -7,7 +7,7 @@ import uuid
 
 import redis
 
-from app.core.cache import redis_client
+from app.core.cache import budget, redis_client
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +42,7 @@ def _local_allow(key: str, limit: int, period: int) -> bool:
             ][:2000]:
                 _LOCAL_WINDOWS.pop(stale_key, None)
         return True
+
 
 # Atomic sliding-window limiter. Runs entirely inside Redis so the
 # prune -> count -> (maybe) add sequence cannot interleave across
@@ -98,10 +99,17 @@ def check_rate_limit_key(
     now = int(time.time())
     member = f"{now}:{uuid.uuid4().hex}"
     global _redis_unhealthy_until
-    if time.time() < _redis_unhealthy_until:
+    # Holding a stateful connection open is not how commands are billed, but
+    # reads are cheap to serve locally, so let non-sensitive callers (digest,
+    # dashboard) ride the local window whenever the daily Redis budget is
+    # spent instead of failing the request.
+    if time.time() < _redis_unhealthy_until or not (
+        fail_open or budget.should_use_remote()
+    ):
         return _local_allow(key, limit, period)
     try:
         allowed = _get_script()(keys=[key], args=[now, period, limit, member])
+        budget.record(2)  # EVALSHA plus the occasional SCRIPT LOAD
         return bool(allowed)
     except redis.RedisError as exc:
         # Quota exhaustion, connection failures and script errors all land
