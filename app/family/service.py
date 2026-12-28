@@ -328,6 +328,12 @@ def create_family(
     return family, event
 
 
+def _utc_day_start() -> datetime:
+    """Midnight UTC for "today", matching the naive UTC timestamps we store."""
+    now = datetime.now(timezone.utc)
+    return now.replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
+
+
 def get_family_detail(
     db: Session, family_id: int, user_id: int
 ) -> FamilyDetailResponse:
@@ -336,6 +342,7 @@ def get_family_detail(
 
     members = repo.list_members_with_usernames(db, family_id)
     goals = repo.list_family_goals(db, family_id)
+    active_today = repo.member_ids_active_since(db, family_id, _utc_day_start())
 
     member_responses = []
     for m, username in members:
@@ -346,6 +353,7 @@ def get_family_detail(
                 username=username,
                 role=m.role,
                 joined_at=m.joined_at,
+                contributed_today=m.user_id in active_today,
             )
         )
 
@@ -610,6 +618,7 @@ def list_members(
     """List family members."""
     _require_permission(db, family_id, user_id, Permission.VIEW_MEMBERS)
     members = repo.list_members(db, family_id)
+    active_today = repo.member_ids_active_since(db, family_id, _utc_day_start())
 
     results = []
     for m in members:
@@ -621,6 +630,7 @@ def list_members(
                 username=username,
                 role=m.role,
                 joined_at=m.joined_at,
+                contributed_today=m.user_id in active_today,
             )
         )
     return results

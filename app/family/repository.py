@@ -270,6 +270,28 @@ def list_members_with_usernames(
     ).all()
 
 
+def member_ids_active_since(
+    db: Session, family_id: int, since: datetime
+) -> set[int]:
+    """Member user IDs who recorded a family act at or after ``since``.
+
+    The family detail screen shows who has added goodness today, so this is
+    derived from the activity timeline (the source of truth the rest of the
+    family feature already reads) rather than a per-request scan of acts.
+    """
+    rows = db.execute(
+        select(FamilyActivity.actor_id)
+        .where(
+            FamilyActivity.family_id == family_id,
+            FamilyActivity.event_type == EventType.ACT_ADDED,
+            FamilyActivity.created_at >= since,
+            FamilyActivity.actor_id.is_not(None),
+        )
+        .distinct()
+    ).all()
+    return {row[0] for row in rows if row[0] is not None}
+
+
 def add_member(
     db: Session,
     *,

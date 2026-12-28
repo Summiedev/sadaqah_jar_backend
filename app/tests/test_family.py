@@ -449,6 +449,51 @@ def test_get_family_detail(db):
     _clean_family(db, family.id)
 
 
+def test_family_detail_marks_members_who_contributed_today(db):
+    suffix = uuid4().hex
+    owner = _create_user(db, f"today_owner_{suffix}", f"today_{suffix}@test.com")
+    other = _create_user(db, f"today_other_{suffix}", f"today2_{suffix}@test.com")
+    family = _create_family(db, owner.id, name=f"Today Family {suffix}")
+    db.add(
+        FamilyMember(
+            family_id=family.id,
+            user_id=other.id,
+            role=FamilyRole.MEMBER,
+        )
+    )
+    db.add(
+        FamilyGoal(
+            family_id=family.id,
+            created_by=owner.id,
+            title="Daily goodness",
+            acts_target=10,
+        )
+    )
+    db.commit()
+
+    added = client.post(
+        f"{API}/family/{family.id}/add-act",
+        headers=_headers(other.id),
+        json={"act_type": "kindness", "note": "Shared a meal"},
+    )
+    assert added.status_code == 200
+
+    detail = client.get(f"{API}/family/{family.id}", headers=_headers(owner.id))
+    assert detail.status_code == 200
+    members = {m["user_id"]: m for m in detail.json()["data"]["members"]}
+    assert members[other.id]["contributed_today"] is True
+    assert members[owner.id]["contributed_today"] is False
+
+    listed = client.get(
+        f"{API}/family/{family.id}/members", headers=_headers(owner.id)
+    )
+    assert listed.status_code == 200
+    listed_by_user = {m["user_id"]: m for m in listed.json()["data"]}
+    assert listed_by_user[other.id]["contributed_today"] is True
+
+    _clean_family(db, family.id)
+
+
 def test_shared_weekly_intention_keeps_member_notes_private(db):
     owner = _create_user(db, "intention-owner", "intention-owner@test.com")
     member = _create_user(db, "intention-member", "intention-member@test.com")
