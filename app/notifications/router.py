@@ -238,17 +238,14 @@ def update_notification_preferences(
     pref.notification_preferences = json.dumps(data)
     db.add(pref)
     db.commit()
-    try:
-        # Preference changes must affect today's future reminders too. The
-        # refresh is asynchronous so a slow prayer-time provider cannot make
-        # the settings request feel broken.
-        schedule_user_aware_reminders.apply_async(
-            args=[current_user.id], queue="reminders"
-        )
-    except Exception:
-        logger.exception(
-            "Could not enqueue reminder refresh for user %s", current_user.id
-        )
+    from app.core import broker_fallback
+
+    # Preference changes must affect today's future reminders too. The refresh
+    # is asynchronous so a slow prayer-time provider cannot make the settings
+    # request feel broken, and it still runs if the broker is unavailable.
+    broker_fallback.run_or_enqueue(
+        schedule_user_aware_reminders, current_user.id, queue="reminders"
+    )
     state = get_category_state(db, current_user.id)
     state["category_labels"] = CATEGORY_LABELS
     return Envelope(data=state)

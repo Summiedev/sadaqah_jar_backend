@@ -1,6 +1,8 @@
 # app/core/rate_limit.py
 import logging
+import threading
 import time
+from collections import deque
 import uuid
 
 import redis
@@ -8,6 +10,38 @@ import redis
 from app.core.cache import redis_client
 
 logger = logging.getLogger(__name__)
+
+# When Redis is unreachable, out of quota, or answering errors, auth endpoints
+# used to fail closed for every caller: a single outage locked everyone out of
+# login, registration and password reset. We still refuse to become an open
+# door, so a process-local sliding window takes over for the same keys. It is
+# per-instance rather than global, which weakens (but never removes) brute
+# force protection while Redis is unhealthy.
+_LOCAL_WINDOWS: dict[str, deque[float]] = {}
+_LOCAL_LOCK = threading.Lock()
+_LOCAL_MAX_KEYS = 20_000
+_REDIS_RETRY_AFTER_SECONDS = 60
+_redis_unhealthy_until = 0.0
+
+
+def _local_allow(key: str, limit: int, period: int) -> bool:
+    now = time.monotonic()
+    cutoff = now - period
+    with _LOCAL_LOCK:
+        window = _LOCAL_WINDOWS.setdefault(key, deque())
+        while window and window[0] <= cutoff:
+            window.popleft()
+        if len(window) >= limit:
+            return False
+        window.append(now)
+        if len(_LOCAL_WINDOWS) > _LOCAL_MAX_KEYS:
+            for stale_key in [
+                candidate
+                for candidate, entries in _LOCAL_WINDOWS.items()
+                if not entries or entries[-1] <= cutoff
+            ][:2000]:
+                _LOCAL_WINDOWS.pop(stale_key, None)
+        return True
 
 # Atomic sliding-window limiter. Runs entirely inside Redis so the
 # prune -> count -> (maybe) add sequence cannot interleave across
@@ -63,17 +97,26 @@ def check_rate_limit_key(
     """
     now = int(time.time())
     member = f"{now}:{uuid.uuid4().hex}"
+    global _redis_unhealthy_until
+    if time.time() < _redis_unhealthy_until:
+        return _local_allow(key, limit, period)
     try:
         allowed = _get_script()(keys=[key], args=[now, period, limit, member])
         return bool(allowed)
     except redis.RedisError as exc:
+        # Quota exhaustion, connection failures and script errors all land
+        # here. Deny only this caller's request count instead of denying the
+        # whole product: switch to the in-process window and stop hammering
+        # Redis for the next minute.
+        _redis_unhealthy_until = time.time() + _REDIS_RETRY_AFTER_SECONDS
         logger.warning(
-            "Rate-limit backend unavailable for key %s (fail_open=%s): %s",
+            "Rate-limit backend unavailable for key %s (fail_open=%s), using "
+            "local window: %s",
             key,
             fail_open,
             exc,
         )
-        return fail_open
+        return _local_allow(key, limit, period)
 
 
 def check_rate_limit(

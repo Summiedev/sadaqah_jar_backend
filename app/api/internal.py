@@ -4,12 +4,18 @@ Cloudflare replaces Celery beat: scheduled triggers POST here with a shared
 secret, and the API process enqueues the same Celery tasks beat used to
 dispatch. These endpoints are additionally blocked at the Worker edge so they
 are never reachable from the public Internet.
+
+If the Celery broker (Redis) is unavailable or out of quota, enqueueing would
+silently drop the run. Every job therefore falls back to executing its task
+body in this container, which keeps reminder scheduling and delivery alive
+during a broker outage.
 """
 
 import secrets
 
 from fastapi import APIRouter, Header, HTTPException, status
 
+from app.core import broker_fallback
 from app.core.config import settings
 
 router = APIRouter(prefix="/internal", include_in_schema=False)
@@ -39,28 +45,34 @@ def run_cron_job(
     if job == "schedule-daily-prayer-reminders":
         from app.tasks.scheduled_tasks import schedule_daily_prayer_reminders
 
-        schedule_daily_prayer_reminders.delay()
+        mode = broker_fallback.run_or_enqueue(schedule_daily_prayer_reminders)
     elif job == "aggregate-weekly-stats":
         from app.tasks.scheduled_tasks import aggregate_weekly_stats
 
-        aggregate_weekly_stats.delay()
+        mode = broker_fallback.run_or_enqueue(aggregate_weekly_stats)
     elif job == "monitor-celery-queues":
         from app.tasks.monitoring_tasks import monitor_celery_queues
 
-        monitor_celery_queues.delay()
+        mode = broker_fallback.run_or_enqueue(monitor_celery_queues)
     elif job == "backup-database":
         from app.tasks.maintenance_tasks import backup_database
 
-        backup_database.delay()
+        mode = broker_fallback.run_or_enqueue(backup_database, background=False)
     elif job == "deliver-due-reminders":
         from app.tasks.scheduled_tasks import deliver_due_scheduled_notifications
 
-        deliver_due_scheduled_notifications.delay()
+        mode = broker_fallback.run_or_enqueue(
+            deliver_due_scheduled_notifications, background=False
+        )
     elif job == "reconcile-reminders":
         from app.tasks.scheduled_tasks import reconcile_missing_prayer_reminders
 
-        reconcile_missing_prayer_reminders.delay()
+        mode = broker_fallback.run_or_enqueue(
+            reconcile_missing_prayer_reminders, background=False
+        )
     else:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unknown cron job")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Unknown cron job"
+        )
 
-    return {"queued": job}
+    return {mode: job}

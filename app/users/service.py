@@ -71,14 +71,15 @@ def _enqueue_reminder_refresh(user_id: int) -> None:
 
     The import stays local because the scheduled-task module imports user
     models. A broker outage must not turn a successful profile/device update
-    into a failed request; the daily Beat reconciliation remains a fallback.
+    into a failed request, so the refresh runs in this process instead; the
+    daily reconciliation remains a second fallback.
     """
-    try:
-        from app.tasks.scheduled_tasks import schedule_user_aware_reminders
+    from app.core import broker_fallback
+    from app.tasks.scheduled_tasks import schedule_user_aware_reminders
 
-        schedule_user_aware_reminders.apply_async(args=[user_id], queue="reminders")
-    except Exception:
-        logger.exception("Could not enqueue reminder refresh for user %s", user_id)
+    broker_fallback.run_or_enqueue(
+        schedule_user_aware_reminders, user_id, queue="reminders"
+    )
 
 
 def _resolve_registration_family(db: Session, code: str, email: str):
